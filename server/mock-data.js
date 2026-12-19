@@ -32,6 +32,15 @@ function dayKey(date) {
 }
 
 export const demoAvailability = new Map();
+export const demoBookingRequests = [];
+let nextDemoRequestId = 1;
+
+export function addDemoBookingRequest(request) {
+  const saved = { ...request, id: nextDemoRequestId++, status: 'new', createdAt: new Date().toISOString() };
+  demoBookingRequests.unshift(saved);
+  return saved;
+}
+
 for (const venue of demoVenues) {
   const days = new Map();
   for (let offset = 1; offset <= 120; offset += 1) {

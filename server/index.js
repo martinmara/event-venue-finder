@@ -4,12 +4,14 @@ import { randomBytes, createHash, scryptSync, timingSafeEqual } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { databaseConfigured, pool, rows } from './db.js';
-import { demoVenues, demoAvailability } from './mock-data.js';
+import { demoVenues, demoAvailability, demoBookingRequests, addDemoBookingRequest } from './mock-data.js';
 
 const app = express();
 const port = process.env.PORT === undefined ? 3000 : Number(process.env.PORT);
 const isProduction = process.env.NODE_ENV === 'production';
 const demoSessions = new Map();
+const eventTypes = new Set(['Wedding', 'Birthday', 'Private dinner', 'Corporate event', 'Other']);
+const requestStatuses = new Set(['new', 'reviewing', 'accepted', 'declined']);
 const root = path.dirname(fileURLToPath(import.meta.url));
 
 if (isProduction && !databaseConfigured) {
@@ -98,13 +100,25 @@ function todayIso() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function dateKey(date) {
+  return date.toISOString().slice(0, 10);
+}
+
 function laterIso(days) {
   const date = new Date();
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
 
-app.get('/api/health', (_req, res) => res.json({ status: 'ok', storage: databaseConfigured ? 'mysql' : 'demo' }));
+app.get('/api/health', async (_req, res) => {
+  if (!databaseConfigured) return res.json({ status: 'ok', storage: 'demo' });
+  try {
+    await rows('SELECT 1');
+    res.json({ status: 'ok', storage: 'mysql' });
+  } catch {
+    res.status(503).json({ status: 'error', storage: 'mysql', database: 'unavailable' });
+  }
+});
 
 app.get('/api/venues', async (req, res, next) => {
   try {
@@ -137,6 +151,52 @@ app.get('/api/venues/:slug', async (req, res, next) => {
     if (!venue) return res.status(404).json({ error: 'Venue not found.' });
     const dates = await availabilityFor([venue.id], todayIso(), laterIso(120));
     res.json({ venue: { ...venue, availableDates: dates.filter((item) => item.status === 'open').map((item) => item.date) }, sampleData: !databaseConfigured || Boolean(venue.isSample) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/venues/:slug/requests', async (req, res, next) => {
+  try {
+    const venue = (await allVenues()).find((item) => item.slug === req.params.slug);
+    if (!venue) return res.status(404).json({ error: 'Venue not found.' });
+
+    const eventDate = String(req.body?.eventDate || '');
+    const contactName = String(req.body?.contactName || '').trim();
+    const contactEmail = String(req.body?.contactEmail || '').trim().toLowerCase();
+    const eventType = String(req.body?.eventType || '');
+    const guestCount = Number(req.body?.guestCount);
+    const notes = String(req.body?.notes || '').trim();
+    const dateParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(eventDate);
+    const parsedDate = dateParts ? new Date(Date.UTC(Number(dateParts[1]), Number(dateParts[2]) - 1, Number(dateParts[3]))) : null;
+
+    if (!parsedDate || dateKey(parsedDate) !== eventDate || eventDate < todayIso() || eventDate > laterIso(365)) {
+      return res.status(400).json({ error: 'Choose a valid event date within the next year.' });
+    }
+    if (contactName.length < 2 || contactName.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail) || contactEmail.length > 190) {
+      return res.status(400).json({ error: 'Enter your name and a valid email address.' });
+    }
+    if (!eventTypes.has(eventType) || !Number.isInteger(guestCount) || guestCount < 1 || guestCount > Number(venue.capacity) || notes.length > 2000) {
+      return res.status(400).json({ error: 'Check the event type, guest count, and message.' });
+    }
+
+    const dates = await availabilityFor([Number(venue.id)], eventDate, eventDate);
+    if (!dates.some((item) => item.date === eventDate && item.status === 'open')) {
+      return res.status(409).json({ error: 'That date is no longer listed as available. Choose another open date.' });
+    }
+
+    const values = [Number(venue.id), eventDate, contactName, contactEmail, eventType, guestCount, notes];
+    let savedRequest;
+    if (databaseConfigured) {
+      const result = await rows(
+        'INSERT INTO booking_requests (venue_id, event_date, contact_name, contact_email, event_type, guest_count, notes) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        values,
+      );
+      savedRequest = { id: result.insertId, status: 'new' };
+    } else {
+      savedRequest = addDemoBookingRequest({ venueId: Number(venue.id), eventDate, contactName, contactEmail, eventType, guestCount, notes });
+    }
+    res.status(201).json({ request: savedRequest, sampleData: !databaseConfigured });
   } catch (error) {
     next(error);
   }
@@ -224,6 +284,63 @@ app.put('/api/owner/availability', requireOwner, async (req, res, next) => {
       demoAvailability.get(Number(venueId))?.set(date, status);
     }
     res.json({ date, status });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/owner/requests', requireOwner, async (req, res, next) => {
+  try {
+    const ownerVenue = req.owner.venue || req.owner;
+    const venueId = Number(ownerVenue.id || ownerVenue.venueId);
+    const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+    if (status !== 'all' && !requestStatuses.has(status)) return res.status(400).json({ error: 'Choose a valid request status.' });
+
+    if (!databaseConfigured) {
+      const requests = demoBookingRequests
+        .filter((item) => item.venueId === venueId && (status === 'all' || item.status === status))
+        .slice(0, 100);
+      return res.json({ requests });
+    }
+
+    const statusClause = status === 'all' ? '' : ' AND status=?';
+    const values = status === 'all' ? [venueId] : [venueId, status];
+    const requests = await rows(
+      `SELECT id, DATE_FORMAT(event_date, '%Y-%m-%d') AS eventDate, contact_name AS contactName,
+              contact_email AS contactEmail, event_type AS eventType, guest_count AS guestCount,
+              notes, status, created_at AS createdAt
+       FROM booking_requests WHERE venue_id=?${statusClause} ORDER BY created_at DESC LIMIT 100`,
+      values,
+    );
+    res.json({ requests });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put('/api/owner/requests/:id', requireOwner, async (req, res, next) => {
+  try {
+    const ownerVenue = req.owner.venue || req.owner;
+    const venueId = Number(ownerVenue.id || ownerVenue.venueId);
+    const requestId = Number(req.params.id);
+    const status = String(req.body?.status || '');
+    if (!Number.isSafeInteger(requestId) || requestId < 1 || !requestStatuses.has(status)) {
+      return res.status(400).json({ error: 'Choose a valid request status.' });
+    }
+
+    if (!databaseConfigured) {
+      const request = demoBookingRequests.find((item) => item.id === requestId && item.venueId === venueId);
+      if (!request) return res.status(404).json({ error: 'Booking request not found.' });
+      request.status = status;
+      return res.json({ id: requestId, status });
+    }
+
+    const result = await rows('UPDATE booking_requests SET status=? WHERE id=? AND venue_id=?', [status, requestId, venueId]);
+    if (!result.affectedRows) {
+      const existing = await rows('SELECT id FROM booking_requests WHERE id=? AND venue_id=? LIMIT 1', [requestId, venueId]);
+      if (!existing.length) return res.status(404).json({ error: 'Booking request not found.' });
+    }
+    res.json({ id: requestId, status });
   } catch (error) {
     next(error);
   }

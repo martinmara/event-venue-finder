@@ -11,7 +11,8 @@
     "build": "vite build",
     "start": "node server/index.js",
     "seed": "node server/seed.js",
-    "add-venue": "node server/add-venue.js"
+    "add-venue": "node server/add-venue.js",
+    "migrate": "node server/migrate.js"
   },
   "dependencies": {
     "dotenv": "^16.5.0",

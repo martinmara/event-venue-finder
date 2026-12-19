@@ -20,6 +20,15 @@ function firstDayKey() {
   return dateKey(new Date());
 }
 
+function readSavedVenues() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem('gather:saved-venues') || '[]');
+    return Array.isArray(saved) ? saved.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
 async function api(url, options = {}) {
   const response = await fetch(url, {
     credentials: 'same-origin',
@@ -73,16 +82,19 @@ function SearchBar({ values, onChange, onSearch }) {
   </form>;
 }
 
-function VenueCard({ venue, onOpen, index }) {
+function VenueCard({ venue, onOpen, index, isSaved, onToggleSaved }) {
   const dates = venue.availableDates.slice(0, 3);
   return <article className="venue-card" style={{ '--card-index': index }}>
-    <button className="venue-image-button" onClick={() => onOpen(venue)} aria-label={`View ${venue.name} availability`}>
-      <img className="venue-image" src={venue.imageUrl} alt={`${venue.name} event space`} loading={index > 1 ? 'lazy' : 'eager'} />
-      <span className="image-tag">{venue.venueType}</span>
-      <span className="favorite-button" aria-label="Save venue">♡</span>
-    </button>
+    <div className="venue-media">
+      <button className="venue-image-button" onClick={() => onOpen(venue)} aria-label={`View ${venue.name} availability`}>
+        <img className="venue-image" src={venue.imageUrl} alt={`${venue.name} event space`} loading={index > 1 ? 'lazy' : 'eager'} />
+        <span className="image-tag">{venue.venueType}</span>
+      </button>
+      <button type="button" className={`favorite-button ${isSaved ? 'is-saved' : ''}`} onClick={() => onToggleSaved(venue.id)} aria-label={isSaved ? `Remove ${venue.name} from saved venues` : `Save ${venue.name}`} aria-pressed={isSaved}>{isSaved ? '♥' : '♡'}</button>
+      {dates.length > 0 && <span className="open-date-badge"><i /> {dates.length} open {dates.length === 1 ? 'date' : 'dates'}</span>}
+    </div>
     <div className="venue-info">
-      <div className="venue-heading"><div><h3>{venue.name}</h3><p className="venue-location">{venue.city}, {venue.region}</p></div><span className="rating"><span>★</span> 4.9</span></div>
+      <div className="venue-heading"><div><h3>{venue.name}</h3><p className="venue-location">{venue.city}, {venue.region}</p></div></div>
       <div className="venue-meta"><span>{venue.capacity} guests</span><span className="meta-separator">·</span><span>From {money.format(venue.startingPrice)}</span></div>
       <div className="availability-row"><span className="availability-title">Open dates</span>
         {dates.length ? <div className="date-pills">{dates.map((date) => <button key={date} className="date-pill" onClick={() => onOpen(venue, date)}>{shortDate.format(dateFromKey(date))}</button>)}</div> : <span className="no-dates">Check back soon</span>}
@@ -92,15 +104,79 @@ function VenueCard({ venue, onOpen, index }) {
   </article>;
 }
 
+function BookingRequestForm({ venue, eventDate }) {
+  const [details, setDetails] = useState({ contactName: '', contactEmail: '', eventType: 'Wedding', guestCount: '', notes: '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [submitted, setSubmitted] = useState(null);
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api(`/api/venues/${encodeURIComponent(venue.slug)}/requests`, {
+        method: 'POST',
+        body: JSON.stringify({ ...details, eventDate, guestCount: Number(details.guestCount) }),
+      });
+      setSubmitted(result);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (submitted) return <div className="request-success" role="status">
+    <span className="success-mark"><Mark /></span>
+    <div><strong>Your request is in.</strong><p>{submitted.sampleData ? 'Saved for this preview session.' : 'The venue can now review it in their owner dashboard.'}</p></div>
+    <button type="button" className="text-button" onClick={() => setSubmitted(null)}>Send another</button>
+  </div>;
+
+  return <form className="request-form" onSubmit={submit}>
+    <div className="request-form-heading"><div><span className="eyebrow">A GOOD FIRST NOTE</span><h3>Request this date</h3></div><span className="request-date-chip">{shortDate.format(dateFromKey(eventDate))}</span></div>
+    <div className="request-fields">
+      <label className="input-label">Your name<input value={details.contactName} onChange={(event) => setDetails({ ...details, contactName: event.target.value })} required minLength="2" maxLength="160" autoComplete="name" placeholder="Alex Morgan" /></label>
+      <label className="input-label">Email address<input type="email" value={details.contactEmail} onChange={(event) => setDetails({ ...details, contactEmail: event.target.value })} required maxLength="190" autoComplete="email" placeholder="alex@example.com" /></label>
+      <label className="input-label">What are you planning?<select value={details.eventType} onChange={(event) => setDetails({ ...details, eventType: event.target.value })}><option>Wedding</option><option>Birthday</option><option>Private dinner</option><option>Corporate event</option><option>Other</option></select></label>
+      <label className="input-label">Guests<input type="number" min="1" max={venue.capacity} value={details.guestCount} onChange={(event) => setDetails({ ...details, guestCount: event.target.value })} required placeholder={`Up to ${venue.capacity}`} /></label>
+    </div>
+    <label className="input-label request-notes">A little more about your day <span className="optional-label">Optional</span><textarea value={details.notes} onChange={(event) => setDetails({ ...details, notes: event.target.value })} maxLength="2000" rows="3" placeholder="Tell the venue what you have in mind…" /></label>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <button className="button button-dark request-submit" disabled={busy}>{busy ? 'Sending request…' : 'Send request'} <Mark kind="arrow" /></button>
+    <p className="request-privacy">This is a request, not a confirmed booking. The venue will follow up by email.</p>
+  </form>;
+}
+
 function VenueDialog({ venue, selectedDate, onClose }) {
+  const [current, setCurrent] = useState(() => {
+    const focusDate = selectedDate ? dateFromKey(selectedDate) : venue?.availableDates?.[0] ? dateFromKey(venue.availableDates[0]) : new Date();
+    return new Date(focusDate.getFullYear(), focusDate.getMonth(), 1);
+  });
+  const [activeDate, setActiveDate] = useState(selectedDate || venue?.availableDates?.[0] || '');
+  const [requestOpen, setRequestOpen] = useState(false);
+
+  useEffect(() => {
+    if (!venue) return;
+    const dates = new Set(venue.availableDates);
+    const preferredDate = selectedDate && dates.has(selectedDate) ? selectedDate : [...dates].sort()[0] || '';
+    const focusDate = preferredDate ? dateFromKey(preferredDate) : new Date();
+    setActiveDate(preferredDate);
+    setCurrent(new Date(focusDate.getFullYear(), focusDate.getMonth(), 1));
+    setRequestOpen(false);
+  }, [venue?.id, selectedDate]);
+
   if (!venue) return null;
   const available = new Set(venue.availableDates);
-  const focusDate = selectedDate && available.has(selectedDate) ? dateFromKey(selectedDate) : venue.availableDates[0] ? dateFromKey(venue.availableDates[0]) : new Date();
-  const current = new Date(focusDate.getFullYear(), focusDate.getMonth(), 1);
   const startOffset = (current.getDay() + 6) % 7;
   const daysInMonth = new Date(current.getFullYear(), current.getMonth() + 1, 0).getDate();
   const days = [...Array(startOffset).fill(null), ...Array.from({ length: daysInMonth }, (_, index) => index + 1)];
-  const activeDate = selectedDate && available.has(selectedDate) ? selectedDate : venue.availableDates[0];
+  const monthNumber = (date) => date.getFullYear() * 12 + date.getMonth();
+  const minMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const endOfWindow = new Date();
+  endOfWindow.setDate(endOfWindow.getDate() + 119);
+  const maxMonth = new Date(endOfWindow.getFullYear(), endOfWindow.getMonth(), 1);
+  const changeMonth = (delta) => setCurrent((month) => new Date(month.getFullYear(), month.getMonth() + delta, 1));
   return <div className="modal-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="venue-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <button className="modal-close" onClick={onClose} aria-label="Close">×</button>
@@ -110,16 +186,21 @@ function VenueDialog({ venue, selectedDate, onClose }) {
         <h2 id="modal-title">{venue.name}</h2>
         <p className="modal-description">{venue.description}</p>
         <div className="modal-stats"><span><strong>{venue.capacity}</strong> guest capacity</span><span><strong>{money.format(venue.startingPrice)}</strong> starting price</span></div>
-        <div className="calendar-heading"><div><span className="field-label">Live availability</span><strong>{monthFormat.format(current)}</strong></div><span className="live-label"><i /> Updated by venue</span></div>
+        <div className="calendar-heading"><div><span className="field-label">Live availability</span><strong>{available.size ? `${available.size} dates listed` : 'No open dates listed'}</strong></div><span className="live-label"><i /> Updated by venue</span></div>
+        <div className="calendar-month-switch"><button type="button" onClick={() => changeMonth(-1)} disabled={monthNumber(current) <= monthNumber(minMonth)} aria-label="Previous month">←</button><strong>{monthFormat.format(current)}</strong><button type="button" onClick={() => changeMonth(1)} disabled={monthNumber(current) >= monthNumber(maxMonth)} aria-label="Next month">→</button></div>
         <div className="mini-calendar"><div className="calendar-weekdays">{['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((day, index) => <span key={`${day}${index}`}>{day}</span>)}</div><div className="calendar-days">{days.map((day, index) => {
           if (!day) return <span key={`empty-${index}`} />;
           const key = dateKey(new Date(current.getFullYear(), current.getMonth(), day));
           const isPast = key < firstDayKey();
           const isAvailable = available.has(key);
-          return <span key={key} className={`mini-day ${isAvailable ? 'is-open' : ''} ${isPast ? 'is-past' : ''} ${key === activeDate ? 'is-selected' : ''}`} title={isAvailable ? `${fullDate.format(dateFromKey(key))} available` : undefined}>{day}</span>;
+          const className = `mini-day ${isAvailable ? 'is-open' : ''} ${isPast ? 'is-past' : ''} ${key === activeDate ? 'is-selected' : ''}`;
+          return isAvailable && !isPast
+            ? <button type="button" key={key} className={className} onClick={() => setActiveDate(key)} aria-label={`${fullDate.format(dateFromKey(key))} available`} aria-pressed={key === activeDate}>{day}</button>
+            : <span key={key} className={className}>{day}</span>;
         })}</div></div>
         <div className="calendar-key"><span><i className="key-open" />Available</span><span><i className="key-closed" />Not listed</span></div>
-        <div className="modal-footer"><div>{activeDate ? <><span className="field-label">A date that works?</span><strong>{fullDate.format(dateFromKey(activeDate))}</strong></> : <><span className="field-label">No open dates listed this month</span><strong>Ask the venue about another date</strong></>}</div><button className="button button-dark" onClick={() => window.location.href = `mailto:?subject=${encodeURIComponent(`Question about ${venue.name}`)}&body=${encodeURIComponent(`Hi, I found ${venue.name} on Gather and would love to learn more about ${activeDate || 'your available dates'}.`)}`}>Ask about this date <Mark kind="arrow" /></button></div>
+        <div className="modal-footer"><div>{activeDate ? <><span className="field-label">A date that works?</span><strong>{fullDate.format(dateFromKey(activeDate))}</strong></> : <><span className="field-label">No open dates listed</span><strong>Ask the venue about another date</strong></>}</div><button className="button button-dark" disabled={!activeDate} onClick={() => setRequestOpen((open) => !open)}>{requestOpen ? 'Close request form' : 'Request this date'} <Mark kind="arrow" /></button></div>
+        {requestOpen && activeDate && <BookingRequestForm key={`${venue.id}-${activeDate}`} venue={venue} eventDate={activeDate} />}
       </div>
     </section>
   </div>;
@@ -151,6 +232,11 @@ function LoginView({ sampleData, onLogin, onBack }) {
 function OwnerCalendar({ owner, sampleData, onBack, onLogout }) {
   const [month, setMonth] = useState(() => { const date = new Date(); date.setDate(1); return date; });
   const [dateMap, setDateMap] = useState({});
+  const [requests, setRequests] = useState([]);
+  const [requestStatus, setRequestStatus] = useState('all');
+  const [requestsLoading, setRequestsLoading] = useState(true);
+  const [requestsError, setRequestsError] = useState('');
+  const [requestSaving, setRequestSaving] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState('');
   const [message, setMessage] = useState('');
@@ -164,6 +250,21 @@ function OwnerCalendar({ owner, sampleData, onBack, onLogout }) {
     } catch { setDateMap({}); } finally { setLoading(false); }
   }, [month]);
   useEffect(() => { loadDates(); }, [loadDates]);
+
+  const loadRequests = useCallback(async () => {
+    setRequestsLoading(true);
+    setRequestsError('');
+    try {
+      const result = await api(`/api/owner/requests?status=${requestStatus}`);
+      setRequests(result.requests);
+    } catch (error) {
+      setRequestsError(error.message);
+      setRequests([]);
+    } finally {
+      setRequestsLoading(false);
+    }
+  }, [requestStatus]);
+  useEffect(() => { loadRequests(); }, [loadRequests]);
 
   const calendarDays = useMemo(() => {
     const offset = (month.getDay() + 6) % 7;
@@ -184,6 +285,43 @@ function OwnerCalendar({ owner, sampleData, onBack, onLogout }) {
     finally { setSaving(''); }
   }
 
+  async function updateDates(dates, status, successMessage) {
+    const uniqueDates = [...new Set(dates)].filter((date) => date >= firstDayKey());
+    if (!uniqueDates.length) {
+      setMessage(status === 'open' ? 'All future weekends this month are already open.' : 'There are no open dates to clear this month.');
+      return;
+    }
+    setSaving('bulk');
+    setMessage('');
+    try {
+      await Promise.all(uniqueDates.map((date) => api('/api/owner/availability', { method: 'PUT', body: JSON.stringify({ date, status }) })));
+      setDateMap((current) => ({ ...current, ...Object.fromEntries(uniqueDates.map((date) => [date, status])) }));
+      setMessage(successMessage);
+    } catch (error) {
+      setMessage(error.message);
+      await loadDates();
+    } finally {
+      setSaving('');
+    }
+  }
+
+  async function updateRequestStatus(requestId, status) {
+    setRequestSaving(requestId);
+    setRequestsError('');
+    try {
+      await api(`/api/owner/requests/${requestId}`, { method: 'PUT', body: JSON.stringify({ status }) });
+      setRequests((current) => current.map((item) => item.id === requestId ? { ...item, status } : item));
+    } catch (error) {
+      setRequestsError(error.message);
+    } finally {
+      setRequestSaving(null);
+    }
+  }
+
+  const monthDateKeys = calendarDays.filter(Boolean).map((day) => dateKey(new Date(month.getFullYear(), month.getMonth(), day)));
+  const openCount = monthDateKeys.filter((date) => dateMap[date] === 'open').length;
+  const blockedCount = monthDateKeys.filter((date) => dateMap[date] === 'blocked').length;
+
   function changeMonth(delta) {
     setMonth((current) => new Date(current.getFullYear(), current.getMonth() + delta, 1));
   }
@@ -192,20 +330,38 @@ function OwnerCalendar({ owner, sampleData, onBack, onLogout }) {
     <section className="owner-top"><div><span className="eyebrow">VENUE PORTAL</span><h1>Good morning, <em>{owner.venueName || 'venue partner'}.</em></h1><p>Your availability, at a glance. Mark the dates you can host.</p></div><div className="owner-top-actions"><button className="button button-outline" onClick={onBack}>View public listing <Mark kind="arrow" /></button><button className="text-button" onClick={onLogout}>Sign out</button></div></section>
     {sampleData && <div className="sample-banner"><span className="demo-dot" /> Preview mode · Dates you change are only saved for this running demo.</div>}
     <section className="calendar-panel">
-      <div className="calendar-panel-header"><div><span className="eyebrow">YOUR AVAILABILITY</span><h2>{monthFormat.format(month)}</h2></div><div className="month-controls"><button onClick={() => changeMonth(-1)} aria-label="Previous month">←</button><button onClick={() => changeMonth(1)} aria-label="Next month">→</button></div></div>
+      <div className="calendar-panel-header"><div><span className="eyebrow">YOUR AVAILABILITY</span><h2>{monthFormat.format(month)}</h2></div><div className="calendar-header-tools"><button className="quick-action" disabled={Boolean(saving)} onClick={() => {
+        const weekendDates = monthDateKeys.filter((date) => {
+          const weekday = dateFromKey(date).getDay();
+          return date >= firstDayKey() && (weekday === 0 || weekday === 6) && dateMap[date] !== 'open';
+        });
+        updateDates(weekendDates, 'open', `${weekendDates.length} weekend ${weekendDates.length === 1 ? 'date is' : 'dates are'} now open.`);
+      }}>Open weekends</button><button className="quick-action" disabled={Boolean(saving) || openCount === 0} onClick={() => updateDates(monthDateKeys.filter((date) => dateMap[date] === 'open'), 'blocked', 'Open dates this month have been cleared.')}>Clear open dates</button><div className="month-controls"><button onClick={() => changeMonth(-1)} aria-label="Previous month">←</button><button onClick={() => changeMonth(1)} aria-label="Next month">→</button></div></div></div>
       <div className="calendar-legend"><span><i className="key-open" />Open for inquiries</span><span><i className="key-closed" />Not available</span><span className="calendar-hint">Click a future date to update it</span></div>
+      <div className="calendar-summary"><div><strong>{openCount}</strong><span>Open dates</span></div><div><strong>{blockedCount}</strong><span>Unavailable</span></div><div><strong>{monthDateKeys.length - openCount - blockedCount}</strong><span>Not listed</span></div></div>
       <div className="owner-calendar"><div className="owner-weekdays">{['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((day) => <span key={day}>{day}</span>)}</div><div className="owner-days">{calendarDays.map((day, index) => {
         if (!day) return <span className="owner-day empty" key={`empty-${index}`} />;
         const date = dateKey(new Date(month.getFullYear(), month.getMonth(), day));
         const past = date < firstDayKey();
         const status = dateMap[date];
-        return <button key={date} disabled={past || saving === date} className={`owner-day ${status === 'open' ? 'day-open' : status === 'blocked' ? 'day-blocked' : ''} ${past ? 'day-past' : ''}`} onClick={() => toggleDate(date)}>
-          <span className="owner-day-number">{day}</span>{!past && <span className="day-status">{saving === date ? 'Saving…' : status === 'open' ? 'Open' : status === 'blocked' ? 'Unavailable' : 'Set availability'}</span>}
+        return <button key={date} disabled={past || Boolean(saving)} className={`owner-day ${status === 'open' ? 'day-open' : status === 'blocked' ? 'day-blocked' : ''} ${past ? 'day-past' : ''}`} onClick={() => toggleDate(date)}>
+          <span className="owner-day-number">{day}</span>{!past && <span className="day-status">{saving === date || saving === 'bulk' ? 'Saving…' : status === 'open' ? 'Open' : status === 'blocked' ? 'Unavailable' : 'Set availability'}</span>}
         </button>;
       })}</div></div>
       {loading && <div className="calendar-loading">Loading availability…</div>}
       {message && <div className="calendar-message" role="status">{message}</div>}
       <div className="calendar-bottom"><div><strong>How it works</strong><p>Open dates show up right away in search. Dates left unlisted stay hidden from couples browsing your venue.</p></div><div className="listing-preview"><span className="listing-check"><Mark /></span><span><strong>Your public listing</strong><small>Availability stays in sync</small></span><span className="listing-arrow">↗</span></div></div>
+    </section>
+    <section className="requests-panel" id="requests">
+      <div className="requests-heading"><div><span className="eyebrow">THE PEOPLE REACHING OUT</span><h2>Booking requests</h2><p>Keep every date request in one place. Nothing is confirmed until you follow up.</p></div><label className="request-filter">Show<select value={requestStatus} onChange={(event) => setRequestStatus(event.target.value)}><option value="all">All requests</option><option value="new">New</option><option value="reviewing">Reviewing</option><option value="accepted">Accepted</option><option value="declined">Declined</option></select></label></div>
+      {requestsError && <div className="error-panel"><span>{requestsError}</span><button className="text-button" onClick={loadRequests}>Try again</button></div>}
+      {requestsLoading && <div className="requests-empty">Loading requests…</div>}
+      {!requestsLoading && !requestsError && requests.length === 0 && <div className="requests-empty"><span className="empty-mark">✳</span><h3>No requests yet</h3><p>When someone asks about an open date, their details will show up here.</p></div>}
+      {!requestsLoading && requests.length > 0 && <div className="request-list">{requests.map((request) => <article className="request-card" key={request.id}>
+        <div className="request-card-date"><span>{shortDate.format(dateFromKey(request.eventDate))}</span><strong>{dateFromKey(request.eventDate).getFullYear()}</strong></div>
+        <div className="request-card-content"><div className="request-card-title"><div><h3>{request.contactName}</h3><a href={`mailto:${encodeURIComponent(request.contactEmail)}`}>{request.contactEmail}</a></div><span className={`request-status status-${request.status}`}>{request.status}</span></div><div className="request-card-meta"><span>{request.eventType}</span><span>{request.guestCount} guests</span><span>Sent {request.createdAt ? new Date(request.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'recently'}</span></div>{request.notes && <p className="request-card-notes">“{request.notes}”</p>}</div>
+        <label className="request-status-control">Update status<select value={request.status} disabled={requestSaving === request.id} onChange={(event) => updateRequestStatus(request.id, event.target.value)}><option value="new">New</option><option value="reviewing">Reviewing</option><option value="accepted">Accepted</option><option value="declined">Declined</option></select></label>
+      </article>)}</div>}
     </section>
   </main>;
 }
@@ -216,6 +372,9 @@ export default function App() {
   const [sampleData, setSampleData] = useState(false);
   const [search, setSearch] = useState({ city: '', date: '', guests: '' });
   const [filters, setFilters] = useState({ city: '', date: '', guests: '' });
+  const [refinements, setRefinements] = useState({ venueType: '', price: '', sort: 'recommended' });
+  const [savedVenueIds, setSavedVenueIds] = useState(readSavedVenues);
+  const [savedOnly, setSavedOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedVenue, setSelectedVenue] = useState(null);
@@ -239,10 +398,44 @@ export default function App() {
 
   useEffect(() => { loadVenues(); }, [loadVenues]);
   useEffect(() => { api('/api/auth/session').then((result) => setOwner(result.owner)).catch(() => {}); }, []);
+  useEffect(() => {
+    try { window.localStorage.setItem('gather:saved-venues', JSON.stringify(savedVenueIds)); } catch {}
+  }, [savedVenueIds]);
+
+  const venueTypes = useMemo(() => [...new Set(venues.map((venue) => venue.venueType).filter(Boolean))].sort(), [venues]);
+  const visibleVenues = useMemo(() => {
+    const saved = new Set(savedVenueIds);
+    const matches = venues.filter((venue) => {
+      const price = Number(venue.startingPrice);
+      const typeMatches = !refinements.venueType || venue.venueType === refinements.venueType;
+      const priceMatches = !refinements.price
+        || (refinements.price === 'under-2500' && price < 2500)
+        || (refinements.price === '2500-4000' && price >= 2500 && price <= 4000)
+        || (refinements.price === 'over-4000' && price > 4000);
+      return typeMatches && priceMatches && (!savedOnly || saved.has(String(venue.id)));
+    });
+    if (refinements.sort === 'price-low') matches.sort((a, b) => Number(a.startingPrice) - Number(b.startingPrice));
+    if (refinements.sort === 'price-high') matches.sort((a, b) => Number(b.startingPrice) - Number(a.startingPrice));
+    if (refinements.sort === 'capacity') matches.sort((a, b) => Number(a.capacity) - Number(b.capacity));
+    if (refinements.sort === 'availability') matches.sort((a, b) => b.availableDates.length - a.availableDates.length);
+    return matches;
+  }, [venues, refinements, savedOnly, savedVenueIds]);
 
   function searchNow() {
     setFilters({ city: search.city.trim(), date: search.date, guests: search.guests });
     document.getElementById('venues')?.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function resetFilters() {
+    setSearch({ city: '', date: '', guests: '' });
+    setFilters({ city: '', date: '', guests: '' });
+    setRefinements({ venueType: '', price: '', sort: 'recommended' });
+    setSavedOnly(false);
+  }
+
+  function toggleSavedVenue(venueId) {
+    const key = String(venueId);
+    setSavedVenueIds((current) => current.includes(key) ? current.filter((id) => id !== key) : [...current, key]);
   }
 
   async function login(email, password) {
@@ -284,13 +477,19 @@ export default function App() {
         </section>
         <section className="trust-row"><span>Made for celebrations big and small</span><div><span>WEDDINGS</span><i>✳</i><span>GATHERINGS</span><i>✳</i><span>WORK EVENTS</span><i>✳</i><span>THE IN-BETWEEN</span></div></section>
         <section className="listing-section" id="venues">
-          <div className="section-heading"><div><span className="eyebrow">GOOD SPACES, OPEN DATES</span><h2>{filters.date ? <>Available on <em>{shortDate.format(dateFromKey(filters.date))}</em></> : <>Find a place to <em>come together.</em></>}</h2><p>{filters.city || filters.guests ? 'A few lovely places that fit what you’re looking for.' : 'Browse spaces that keep their calendars up to date.'}</p></div><div className="section-controls"><button className="filter-button" onClick={() => { setSearch({ city: '', date: '', guests: '' }); setFilters({ city: '', date: '', guests: '' }); }}>↻ <span>Reset search</span></button><span className="results-count">{loading ? '…' : `${venues.length} ${venues.length === 1 ? 'space' : 'spaces'}`}</span></div></div>
+          <div className="section-heading"><div><span className="eyebrow">GOOD SPACES, OPEN DATES</span><h2>{filters.date ? <>Available on <em>{shortDate.format(dateFromKey(filters.date))}</em></> : savedOnly ? <>Your <em>saved places.</em></> : <>Find a place to <em>come together.</em></>}</h2><p>{filters.city || filters.guests ? 'A few lovely places that fit what you’re looking for.' : 'Browse spaces that keep their calendars up to date.'}</p></div><div className="section-controls"><button className="filter-button" onClick={resetFilters}>↻ <span>Clear filters</span></button><span className="results-count">{loading ? '…' : `${visibleVenues.length} ${visibleVenues.length === 1 ? 'space' : 'spaces'}`}</span></div></div>
           {sampleData && <div className="sample-ribbon"><span className="demo-dot" /> PREVIEW MODE <span>Sample venues and availability help you explore the experience.</span></div>}
+          <div className="browse-filters" aria-label="Refine venue results">
+            <label><span>Space type</span><select value={refinements.venueType} onChange={(event) => setRefinements({ ...refinements, venueType: event.target.value })}><option value="">Any style</option>{venueTypes.map((type) => <option key={type}>{type}</option>)}</select></label>
+            <label><span>Budget</span><select value={refinements.price} onChange={(event) => setRefinements({ ...refinements, price: event.target.value })}><option value="">Any budget</option><option value="under-2500">Under $2,500</option><option value="2500-4000">$2,500–$4,000</option><option value="over-4000">Over $4,000</option></select></label>
+            <label><span>Sort by</span><select value={refinements.sort} onChange={(event) => setRefinements({ ...refinements, sort: event.target.value })}><option value="recommended">Recommended</option><option value="availability">Most open dates</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="capacity">Guest capacity</option></select></label>
+            <button type="button" className={`saved-toggle ${savedOnly ? 'is-active' : ''}`} aria-pressed={savedOnly} onClick={() => setSavedOnly((current) => !current)}><span>{savedOnly ? '♥' : '♡'}</span> Saved <b>{savedVenueIds.length}</b></button>
+          </div>
           {error && <div className="error-panel"><span>We couldn’t load venue availability.</span><button className="text-button" onClick={loadVenues}>Try again</button></div>}
           {loading && <div className="venue-grid loading-grid">{[1, 2, 3, 4].map((item) => <div className="skeleton-card" key={item}><div /><span /><span /></div>)}</div>}
-          {!loading && !error && venues.length > 0 && <div className="venue-grid">{venues.map((venue, index) => <VenueCard key={venue.id} venue={venue} onOpen={openVenue} index={index} />)}</div>}
-          {!loading && !error && venues.length === 0 && <div className="empty-results"><span className="empty-mark">✳</span><h3>No venues found for those details</h3><p>Try another date or give the guest count a little wiggle room.</p><button className="button button-outline" onClick={() => { setSearch({ city: '', date: '', guests: '' }); setFilters({ city: '', date: '', guests: '' }); }}>See all venues</button></div>}
-          {!loading && venues.length > 0 && <div className="browse-more"><span>Still dreaming? There are more lovely places out there.</span><button onClick={() => { setSearch({ city: '', date: '', guests: '' }); setFilters({ city: '', date: '', guests: '' }); }}>Clear filters <span>↗</span></button></div>}
+          {!loading && !error && visibleVenues.length > 0 && <div className="venue-grid">{visibleVenues.map((venue, index) => <VenueCard key={venue.id} venue={venue} onOpen={openVenue} index={index} isSaved={savedVenueIds.includes(String(venue.id))} onToggleSaved={toggleSavedVenue} />)}</div>}
+          {!loading && !error && visibleVenues.length === 0 && <div className="empty-results"><span className="empty-mark">✳</span><h3>{savedOnly && savedVenueIds.length === 0 ? 'Your saved list starts here' : 'No venues match those details'}</h3><p>{savedOnly && savedVenueIds.length === 0 ? 'Tap the heart on a venue to keep it close while you plan.' : 'Try another date, a different style, or a wider budget.'}</p><button className="button button-outline" onClick={resetFilters}>See all venues</button></div>}
+          {!loading && !error && visibleVenues.length > 0 && <div className="browse-more"><span>Still dreaming? There are more lovely places out there.</span><button onClick={resetFilters}>Clear filters <span>↗</span></button></div>}
         </section>
         <section className="how-section" id="how-it-works"><div className="how-copy"><span className="eyebrow">NO MORE MAYBE</span><h2>From “is it free?”<br />to <em>“it’s happening.”</em></h2><p>Every open date comes straight from the venue. Find the place, see the date, make the day yours.</p></div><div className="how-steps"><article><span>01</span><div><h3>Find your kind of place</h3><p>Search by city, guest count, and the date that matters.</p></div><i>⌕</i></article><article><span>02</span><div><h3>See what’s actually open</h3><p>Availability is updated by the people who know their calendar best.</p></div><i>▦</i></article><article><span>03</span><div><h3>Start planning the good part</h3><p>Reach out to the venue with a date already in mind.</p></div><i>↗</i></article></div></section>
         <section className="owner-cta"><div><span className="eyebrow">A NOTE TO VENUE OWNERS</span><h2>Your calendar is a <em>good first hello.</em></h2><p>Keep your dates current. Let the right people find their way to your door.</p></div><button className="button button-light" onClick={() => setPage(owner ? 'portal' : 'login')}>Manage your availability <Mark kind="arrow" /></button><span className="cta-spark">✳</span></section>
