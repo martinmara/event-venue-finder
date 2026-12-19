@@ -9,10 +9,13 @@ if (!databaseConfigured) {
 }
 
 try {
-  const migrationPath = fileURLToPath(new URL('./migrations/001_booking_requests.sql', import.meta.url));
-  const migration = await readFile(migrationPath, 'utf8');
-  await rows(migration);
-  console.log('Applied the booking requests migration.');
+  const migrations = ['001_booking_requests.sql', '002_events_ticket_marketplace.sql'];
+  for (const filename of migrations) {
+    const migrationPath = fileURLToPath(new URL(`./migrations/${filename}`, import.meta.url));
+    const statements = (await readFile(migrationPath, 'utf8')).split(';').map((statement) => statement.trim()).filter(Boolean);
+    for (const statement of statements) await rows(statement);
+    console.log(`Applied ${filename}.`);
+  }
 } catch (error) {
   console.error('Migration failed:', error.code || 'UNKNOWN');
   process.exitCode = 1;

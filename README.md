@@ -1,50 +1,42 @@
-# Gather — Event Venue Finder
+# Mbarë — evente dhe bileta
 
-A React and Node.js venue marketplace. Guests can filter venues by city, date, capacity, venue style, and budget; save favorites; see owner-managed open dates; and send booking requests. Venue owners can create an account and venue listing, then update their public profile, availability, and booking requests from a private dashboard.
+Një platformë eventesh me Shqipërinë në qendër. Shqip është gjuha e parazgjedhur; vizitorët mund të kalojnë në anglisht. Publiku shfleton evente të publikuara nga administratori dhe njoftime rishitjeje të miratuara. Kush shet biletë dërgon një njoftim për shqyrtim; blerësi kontakton shitësin drejtpërdrejt.
 
-The first version uses an owner-managed calendar. Google, Outlook, and iCal connections are not wired up yet. Local preview data is labeled as sample data; seeded database venues are also marked as sample listings.
+Administratori shton evente, i publikon, i ruan si draft ose i anulon. Njoftimet e biletave fillojnë si `pending` dhe shfaqen vetëm pas miratimit. Platforma nuk përpunon pagesa dhe nuk transferon bileta.
 
-## Run the preview locally
+## Preview lokal
 
 ```bash
 npm install
 npm run dev
 ```
 
-The React site runs on Vite and proxies `/api` requests to the Express server. Without database variables, the API uses an in-memory preview account and sample venues:
+Pa variabla databaze, serveri përdor evente dhe bileta shembull në memorie. Administratori demo:
 
-- Email: `owner@gather.demo`
-- Password: `demo1234`
+- Email: `admin@gather.demo`
+- Fjalëkalimi: `demo1234`
 
-Preview registrations, availability, and booking requests last for the current server run only. Saved venues stay in the browser. This mode is for exploring the interface, not for storing real venue accounts, availability, or inquiries.
+Shtesat në demo humbasin kur serveri riniset. Përdore vetëm për të parë ndërfaqen.
 
-## Use a MySQL database
+## MySQL dhe Hostinger
 
-1. Create a MySQL database and user in Hostinger hPanel.
-2. Copy `.env.example` to `.env` for local work, then fill in the five `DB_*` values from hPanel.
-3. Set `SEED_OWNER_EMAIL` and a `SEED_OWNER_PASSWORD` with at least 12 characters.
-4. Run `npm run seed` to create the schema, clearly marked sample listings, and the initial owner login.
-
-For an existing database, run `npm run migrate` once to add the `booking_requests` table used by the owner inbox. This migration only creates that table and does not alter existing venue, owner, session, or availability rows.
-
-For a production database, configure the environment variables in Hostinger rather than uploading `.env`:
+Konfiguro këto variabla në Hostinger hPanel, jo në kod:
 
 - `NODE_ENV=production`
 - `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`
+- `ADMIN_EMAIL`, `ADMIN_PASSWORD`
 
-The server uses these individual `DB_*` variables as its only database configuration source. For a database hosted on the same Hostinger account, set `DB_HOST=127.0.0.1` and `DB_PORT=3306`; the `srvNNNN.hstgr.io` address is for remote connections. `DATABASE_URL` is ignored; the app logs that it is ignored when present. The server binds to `0.0.0.0` and uses the hosting platform's `PORT`; it falls back to `3000` only when `PORT` is undefined locally.
+Përdor `ADMIN_EMAIL` dhe një fjalëkalim unik e të gjatë për hyrjen e administratorit. Në lokalin e zhvillimit, kredencialet demo përdoren vetëm kur nuk janë vendosur variablat `ADMIN_*`.
 
-Once connected, self-service owner registration creates a database-backed venue listing and owner account. Passwords are stored as scrypt hashes, and owner sign-ins use HTTP-only session cookies. The dashboard lets owners edit their listing, manage open dates, and review requests. `npm run add-venue` remains available for creating an account from the command line. Seeded listings are examples and should be replaced before launch.
+Pas lidhjes me databazën, ekzekuto `npm run migrate`. Migrimet shtojnë tabelat ekzistuese të kërkesave për rezervim dhe tabelat e reja `events` dhe `ticket_listings`; ato nuk fshijnë tabelat apo të dhënat ekzistuese. Për Hostinger me MySQL në të njëjtin account, zakonisht përdoret `DB_HOST=127.0.0.1` dhe `DB_PORT=3306`. Serveri dëgjon në `0.0.0.0` dhe përdor `process.env.PORT` nga hosti.
 
-## Deploy on Hostinger
+## Publikimi
 
-Push this folder to a GitHub repository and create a Node.js Web App in Hostinger. Use:
+Hostinger Web App:
 
-- Build command: `npm run build`
-- Output directory: `dist`
-- Entry file: `server/index.js`
-- Node.js 20 or newer
+- Build: `npm run build`
+- Output: `dist`
+- Entry: `server/index.js`
+- Node.js: 20+
 
-Set the production database environment variables in hPanel and set `NODE_ENV` to `production`. Express serves the built React app and the `/api` endpoints from the same Node process.
-
-Booking requests are stored for owners to review and track as new, reviewing, accepted, or declined. A request does not reserve the date or charge a payment; the venue confirms the booking directly with the guest.
+Publiku mund të shikojë eventet dhe biletat e miratuara. Një njoftim i ri për biletë përfshin emrin dhe email-in e shitësit dhe bëhet publik vetëm pasi administratori e miraton. Kontakti, pagesa dhe transferimi i biletës kryhen jashtë platformës.

@@ -4,13 +4,17 @@ import { randomBytes, createHash, scryptSync, timingSafeEqual } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { databaseConfigured, pool, rows } from './db.js';
-import { demoVenues, demoAvailability, demoBookingRequests, addDemoBookingRequest } from './mock-data.js';
+import {
+  demoVenues, demoAvailability, demoBookingRequests, addDemoBookingRequest,
+  demoEvents, demoTicketListings, addDemoEvent, addDemoTicketListing,
+} from './mock-data.js';
 
 const app = express();
 const port = process.env.PORT === undefined ? 3000 : Number(process.env.PORT);
 const isProduction = process.env.NODE_ENV === 'production';
 const demoSessions = new Map();
 const demoOwners = new Map();
+const adminSessions = new Map();
 const eventTypes = new Set(['Wedding', 'Birthday', 'Private dinner', 'Corporate event', 'Other']);
 const requestStatuses = new Set(['new', 'reviewing', 'accepted', 'declined']);
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +29,71 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 
 app.disable('x-powered-by');
 app.use(express.json({ limit: '40kb' }));
+
+function adminCredentials() {
+  if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
+    return { email: process.env.ADMIN_EMAIL.trim().toLowerCase(), password: process.env.ADMIN_PASSWORD };
+  }
+  if (!isProduction) return { email: 'admin@gather.demo', password: 'demo1234' };
+  return null;
+}
+
+function getAdmin(req) {
+  const token = parseCookies(req).gather_admin_session;
+  const session = token ? adminSessions.get(token) : null;
+  if (!session) return null;
+  if (session.expiresAt <= Date.now()) {
+    adminSessions.delete(token);
+    return null;
+  }
+  return session;
+}
+
+function requireAdmin(req, res, next) {
+  req.admin = getAdmin(req);
+  if (!req.admin) return res.status(401).json({ error: localized(req, 'Hyr si administrator për të vazhduar.', 'Sign in as an administrator to continue.') });
+  next();
+}
+
+function localized(req, shqip, english) {
+  return String(req.headers['accept-language'] || 'sq').toLowerCase().startsWith('en') ? english : shqip;
+}
+
+function makeEventSlug(title) {
+  const base = String(title).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 110) || 'event';
+  return `${base}-${randomBytes(3).toString('hex')}`;
+}
+
+function cleanEventInput(body, req) {
+  const title = String(body?.title || '').trim();
+  const titleEn = String(body?.titleEn || '').trim();
+  const eventDate = String(body?.eventDate || '').trim();
+  const startTime = String(body?.startTime || '').trim();
+  const venueName = String(body?.venueName || '').trim();
+  const city = String(body?.city || '').trim();
+  const category = String(body?.category || '').trim();
+  const description = String(body?.description || '').trim();
+  const descriptionEn = String(body?.descriptionEn || '').trim();
+  const imageUrl = String(body?.imageUrl || '').trim();
+  const status = String(body?.status || 'published');
+  const dateParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(eventDate);
+  const parsedDate = dateParts ? new Date(Date.UTC(Number(dateParts[1]), Number(dateParts[2]) - 1, Number(dateParts[3]))) : null;
+  if (!parsedDate || parsedDate.toISOString().slice(0, 10) !== eventDate) return { error: localized(req, 'Vendos një datë të vlefshme për eventin.', 'Enter a valid event date.') };
+  if (title.length < 3 || title.length > 180 || (titleEn && (titleEn.length < 3 || titleEn.length > 180))
+    || (descriptionEn && (descriptionEn.length < 20 || descriptionEn.length > 5000)) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)
+    || venueName.length < 2 || venueName.length > 180 || city.length < 2 || city.length > 120
+    || category.length < 2 || category.length > 80 || description.length < 20 || description.length > 5000
+    || !/^https:\/\//i.test(imageUrl) || imageUrl.length > 600 || !['draft', 'published'].includes(status)) {
+    return { error: localized(req, 'Kontrollo titullin, orën, vendndodhjen, kategorinë dhe përshkrimin e eventit.', 'Check the title, time, location, category, and description.') };
+  }
+  return { event: { title, titleEn, eventDate, startTime, venueName, city, category, description, descriptionEn, imageUrl, status } };
+}
+
+async function publishedEvents() {
+  if (!databaseConfigured) return demoEvents.filter((event) => event.status === 'published' && event.eventDate >= new Date().toISOString().slice(0, 10));
+  return rows("SELECT id, slug, title, title_en AS titleEn, DATE_FORMAT(event_date, '%Y-%m-%d') AS eventDate, TIME_FORMAT(start_time, '%H:%i') AS startTime, venue_name AS venueName, city, category, description, description_en AS descriptionEn, image_url AS imageUrl, status FROM events WHERE status='published' AND event_date >= CURDATE() ORDER BY event_date, start_time");
+}
 
 function cookieOptions() {
   return `Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 14}${isProduction ? '; Secure' : ''}`;
@@ -166,6 +235,181 @@ function laterIso(days) {
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
+
+app.get('/api/events', async (req, res, next) => {
+  try {
+    const events = await publishedEvents();
+    const counts = new Map();
+    if (!databaseConfigured) {
+      for (const ticket of demoTicketListings) {
+        if (ticket.status === 'active') counts.set(Number(ticket.eventId), (counts.get(Number(ticket.eventId)) || 0) + 1);
+      }
+    } else if (events.length) {
+      const placeholders = events.map(() => '?').join(',');
+      const ticketCounts = await rows(`SELECT event_id AS eventId, COUNT(*) AS ticketCount FROM ticket_listings WHERE status='active' AND event_id IN (${placeholders}) GROUP BY event_id`, events.map((event) => event.id));
+      for (const ticket of ticketCounts) counts.set(Number(ticket.eventId), Number(ticket.ticketCount));
+    }
+    res.json({ events: events.map((event) => ({ ...event, ticketCount: counts.get(Number(event.id)) || 0 })), sampleData: !databaseConfigured });
+  } catch (error) { next(error); }
+});
+
+app.get('/api/events/:slug', async (req, res, next) => {
+  try {
+    const event = (await publishedEvents()).find((item) => item.slug === req.params.slug);
+    if (!event) return res.status(404).json({ error: localized(req, 'Eventi nuk u gjet.', 'Event not found.') });
+    let tickets;
+    if (!databaseConfigured) {
+      tickets = demoTicketListings.filter((ticket) => Number(ticket.eventId) === Number(event.id) && ticket.status === 'active');
+    } else {
+      tickets = await rows("SELECT id, event_id AS eventId, seller_name AS sellerName, seller_email AS sellerEmail, seller_phone AS sellerPhone, ticket_type AS ticketType, section, quantity, price, currency, notes, status FROM ticket_listings WHERE event_id=? AND status='active' ORDER BY price, created_at", [event.id]);
+      tickets = tickets.map((ticket) => ({ ...ticket, price: Number(ticket.price) }));
+    }
+    res.json({ event: { ...event, ticketListings: tickets }, sampleData: !databaseConfigured || Boolean(event.sampleData) });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/events/:slug/tickets', async (req, res, next) => {
+  try {
+    const event = (await publishedEvents()).find((item) => item.slug === req.params.slug);
+    if (!event) return res.status(404).json({ error: localized(req, 'Eventi nuk është i disponueshëm.', 'That event is not available.') });
+    const sellerName = String(req.body?.sellerName || '').trim();
+    const sellerEmail = String(req.body?.sellerEmail || '').trim().toLowerCase();
+    const sellerPhone = String(req.body?.sellerPhone || '').trim();
+    const ticketType = String(req.body?.ticketType || '').trim();
+    const section = String(req.body?.section || '').trim();
+    const quantity = Number(req.body?.quantity);
+    const price = Number(req.body?.price);
+    const currency = String(req.body?.currency || 'ALL');
+    const notes = String(req.body?.notes || '').trim();
+    if (sellerName.length < 2 || sellerName.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sellerEmail) || sellerEmail.length > 190
+      || sellerPhone.length > 40 || ticketType.length < 2 || ticketType.length > 80 || section.length > 100
+      || !Number.isInteger(quantity) || quantity < 1 || quantity > 20 || !Number.isFinite(price) || price <= 0 || price > 10000000
+      || !['ALL', 'EUR'].includes(currency) || notes.length > 1000) {
+      return res.status(400).json({ error: localized(req, 'Kontrollo kontaktin, llojin, sasinë dhe çmimin e biletës.', 'Check the contact details, ticket type, quantity, and price.') });
+    }
+    const listing = { eventId: Number(event.id), sellerName, sellerEmail, sellerPhone, ticketType, section, quantity, price, currency, notes };
+    let saved;
+    if (!databaseConfigured) {
+      saved = addDemoTicketListing(listing);
+    } else {
+      const result = await rows('INSERT INTO ticket_listings (event_id, seller_name, seller_email, seller_phone, ticket_type, section, quantity, price, currency, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [listing.eventId, sellerName, sellerEmail, sellerPhone, ticketType, section, quantity, price, currency, notes]);
+      saved = { id: result.insertId, status: 'pending' };
+    }
+    res.status(201).json({ ticketListing: saved, message: localized(req, 'Njoftimi u dërgua për shqyrtim. Do të shfaqet pasi të miratohet.', 'Your listing was submitted for review. It will appear after approval.'), sampleData: !databaseConfigured });
+  } catch (error) { next(error); }
+});
+
+app.get('/api/admin/session', (req, res) => {
+  const admin = getAdmin(req);
+  res.json({ admin: admin ? { email: admin.email } : null });
+});
+
+app.post('/api/admin/login', (req, res) => {
+  const credentials = adminCredentials();
+  if (!credentials) return res.status(503).json({ error: localized(req, 'Llogaria e administratorit nuk është konfiguruar në hosting.', 'Admin access is not configured in the hosting environment.') });
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  if (email !== credentials.email || !safeCompare(password, credentials.password)) {
+    return res.status(401).json({ error: localized(req, 'Email-i ose fjalëkalimi nuk është i saktë.', 'The email or password is incorrect.') });
+  }
+  const token = randomBytes(32).toString('hex');
+  adminSessions.set(token, { email, expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
+  res.setHeader('Set-Cookie', `gather_admin_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800${isProduction ? '; Secure' : ''}`);
+  res.json({ admin: { email } });
+});
+
+app.post('/api/admin/logout', (req, res) => {
+  const token = parseCookies(req).gather_admin_session;
+  if (token) adminSessions.delete(token);
+  res.setHeader('Set-Cookie', `gather_admin_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isProduction ? '; Secure' : ''}`);
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/events', requireAdmin, async (_req, res, next) => {
+  try {
+    const events = databaseConfigured
+      ? await rows("SELECT id, slug, title, title_en AS titleEn, DATE_FORMAT(event_date, '%Y-%m-%d') AS eventDate, TIME_FORMAT(start_time, '%H:%i') AS startTime, venue_name AS venueName, city, category, description, description_en AS descriptionEn, image_url AS imageUrl, status FROM events ORDER BY event_date DESC, created_at DESC")
+      : demoEvents;
+    res.json({ events });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/admin/events', requireAdmin, async (req, res, next) => {
+  try {
+    const validation = cleanEventInput(req.body, req);
+    if (validation.error) return res.status(400).json({ error: validation.error });
+    const event = { ...validation.event, slug: makeEventSlug(validation.event.title) };
+    let saved;
+    if (!databaseConfigured) {
+      saved = addDemoEvent(event);
+    } else {
+      const result = await rows('INSERT INTO events (slug, title, title_en, event_date, start_time, venue_name, city, category, description, description_en, image_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [event.slug, event.title, event.titleEn, event.eventDate, event.startTime, event.venueName, event.city, event.category, event.description, event.descriptionEn, event.imageUrl, event.status]);
+      saved = { ...event, id: result.insertId };
+    }
+    res.status(201).json({ event: saved });
+  } catch (error) { next(error); }
+});
+
+app.put('/api/admin/events/:id', requireAdmin, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const status = String(req.body?.status || '');
+    if (!Number.isSafeInteger(id) || id < 1 || !['draft', 'published', 'cancelled'].includes(status)) {
+      return res.status(400).json({ error: localized(req, 'Zgjidh një status të vlefshëm për eventin.', 'Choose a valid event status.') });
+    }
+    if (!databaseConfigured) {
+      const event = demoEvents.find((item) => Number(item.id) === id);
+      if (!event) return res.status(404).json({ error: localized(req, 'Eventi nuk u gjet.', 'Event not found.') });
+      event.status = status;
+    } else {
+      const result = await rows('UPDATE events SET status=? WHERE id=?', [status, id]);
+      if (!result.affectedRows) return res.status(404).json({ error: localized(req, 'Eventi nuk u gjet.', 'Event not found.') });
+    }
+    res.json({ id, status });
+  } catch (error) { next(error); }
+});
+
+app.get('/api/admin/tickets', requireAdmin, async (req, res, next) => {
+  try {
+    const status = String(req.query.status || 'pending');
+    if (!['all', 'pending', 'active', 'rejected', 'sold'].includes(status)) return res.status(400).json({ error: localized(req, 'Zgjidh një filtër të vlefshëm.', 'Choose a valid filter.') });
+    let tickets;
+    if (!databaseConfigured) {
+      tickets = demoTicketListings.filter((ticket) => status === 'all' || ticket.status === status)
+        .map((ticket) => ({ ...ticket, eventTitle: demoEvents.find((event) => Number(event.id) === Number(ticket.eventId))?.title || '' }));
+    } else {
+      const where = status === 'all' ? '' : 'WHERE t.status=?';
+      tickets = await rows(`SELECT t.id, t.event_id AS eventId, e.title AS eventTitle, t.seller_name AS sellerName, t.seller_email AS sellerEmail, t.seller_phone AS sellerPhone, t.ticket_type AS ticketType, t.section, t.quantity, t.price, t.currency, t.notes, t.status FROM ticket_listings t JOIN events e ON e.id=t.event_id ${where} ORDER BY t.created_at DESC LIMIT 300`, status === 'all' ? [] : [status]);
+      tickets = tickets.map((ticket) => ({ ...ticket, price: Number(ticket.price) }));
+    }
+    res.json({ tickets });
+  } catch (error) { next(error); }
+});
+
+app.put('/api/admin/tickets/:id', requireAdmin, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const status = String(req.body?.status || '');
+    if (!Number.isSafeInteger(id) || id < 1 || !['pending', 'active', 'rejected', 'sold'].includes(status)) {
+      return res.status(400).json({ error: localized(req, 'Zgjidh status të vlefshëm për biletën.', 'Choose a valid ticket status.') });
+    }
+    if (!databaseConfigured) {
+      const ticket = demoTicketListings.find((item) => Number(item.id) === id);
+      if (!ticket) return res.status(404).json({ error: localized(req, 'Njoftimi i biletës nuk u gjet.', 'Ticket listing not found.') });
+      ticket.status = status;
+    } else {
+      const result = await rows('UPDATE ticket_listings SET status=? WHERE id=?', [status, id]);
+      if (!result.affectedRows) return res.status(404).json({ error: localized(req, 'Njoftimi i biletës nuk u gjet.', 'Ticket listing not found.') });
+    }
+    res.json({ id, status });
+  } catch (error) { next(error); }
+});
+
+app.use(['/api/venues', '/api/owner', '/api/auth'], (req, res) => {
+  res.status(410).json({ error: localized(req, 'Ky seksion nuk është më aktiv.', 'This section is no longer available.') });
+});
 
 app.get('/api/health', async (_req, res) => {
   if (!databaseConfigured) return res.json({ status: 'ok', storage: 'demo' });
