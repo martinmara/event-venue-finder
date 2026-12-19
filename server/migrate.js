@@ -9,7 +9,7 @@ if (!databaseConfigured) {
 }
 
 try {
-  const migrations = ['001_booking_requests.sql', '002_events_ticket_marketplace.sql'];
+  const migrations = ['000_venue_core.sql', '001_booking_requests.sql', '002_events_ticket_marketplace.sql', '003_event_venue_links.sql'];
   for (const filename of migrations) {
     const migrationPath = fileURLToPath(new URL(`./migrations/${filename}`, import.meta.url));
     const statements = (await readFile(migrationPath, 'utf8')).split(';').map((statement) => statement.trim()).filter(Boolean);

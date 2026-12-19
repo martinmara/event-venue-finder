@@ -29,30 +29,27 @@ export const demoVenues = [
 
 export const demoEvents = [
   {
-    id: 1, slug: 'tingujt-e-pranveres', title: 'Tingujt e Pranverës', titleEn: 'Sounds of Spring', eventDate: '2027-03-21', startTime: '20:00',
-    venueName: 'Pallati i Kongreseve', city: 'Tiranë', category: 'Muzikë',
-    description: 'Një mbrëmje me muzikë live dhe artistë shqiptarë. Ky është një aktivitet shembull për të parë si paraqiten eventet në platformë.',
-    descriptionEn: 'A live music night featuring Albanian artists. This sample event demonstrates how listings appear on the platform.',
-    imageUrl: photo('photo-1501386761578-eac5c94b800a'), status: 'published', sampleData: true,
+    id: 1, slug: 'sounds-of-spring', title: 'Sounds of Spring', titleEn: '', eventDate: '2027-03-21', startTime: '20:00',
+    venueId: 3, venueName: 'Little Owl Loft', city: 'Brooklyn', category: 'Music',
+    description: 'A live music night with local artists, an intimate room, and a late set on the rooftop. This sample event shows how the event calendar works.',
+    descriptionEn: '', imageUrl: photo('photo-1501386761578-eac5c94b800a'), status: 'published', sampleData: true,
   },
   {
-    id: 2, slug: 'netet-e-beratit', title: 'Netët e Beratit', titleEn: 'Nights of Berat', eventDate: '2027-04-17', startTime: '19:00',
-    venueName: 'Oborri i Kalasë', city: 'Berat', category: 'Kulturë',
-    description: 'Mbrëmje shembull me muzikë, artizanat dhe shije tradicionale në qytetin e një mbi një dritareve.',
-    descriptionEn: 'A sample evening with music, artisans, and traditional flavors in the city of a thousand windows.',
-    imageUrl: photo('photo-1514525253161-7a46d19cd819'), status: 'published', sampleData: true,
+    id: 2, slug: 'cedar-and-stone-sessions', title: 'Cedar & Stone Sessions', titleEn: '', eventDate: '2027-04-17', startTime: '19:00',
+    venueId: 2, venueName: 'Cedar & Stone', city: 'Hudson Valley', category: 'Culture',
+    description: 'An evening of acoustic sets, shared plates, and warm lights in a timber hall surrounded by rolling hills.',
+    descriptionEn: '', imageUrl: photo('photo-1514525253161-7a46d19cd819'), status: 'published', sampleData: true,
   },
   {
-    id: 3, slug: 'jazz-ne-shkoder', title: 'Jazz në Shkodër', titleEn: 'Jazz in Shkodër', eventDate: '2027-05-08', startTime: '20:30',
-    venueName: 'Teatri Migjeni', city: 'Shkodër', category: 'Muzikë',
-    description: 'Një event shembull për një natë me jazz dhe interpretues nga Shqipëria e rajoni.',
-    descriptionEn: 'A sample listing for a night of jazz with performers from Albania and the region.',
-    imageUrl: photo('photo-1516280440614-37939bbacd81'), status: 'published', sampleData: true,
+    id: 3, slug: 'jazz-by-the-water', title: 'Jazz by the Water', titleEn: '', eventDate: '2027-05-08', startTime: '20:30',
+    venueId: 4, venueName: 'Shoreline House', city: 'Montauk', category: 'Music',
+    description: 'A relaxed sunset set by the dunes with a small jazz ensemble, outdoor seating, and a clear view of the water.',
+    descriptionEn: '', imageUrl: photo('photo-1516280440614-37939bbacd81'), status: 'published', sampleData: true,
   },
 ];
 
 export const demoTicketListings = [
-  { id: 1, eventId: 1, sellerName: 'Arta', sellerEmail: 'arta@example.test', sellerPhone: '', ticketType: 'VIP', section: 'Rreshti 2', quantity: 2, price: 3500, currency: 'ALL', notes: '', status: 'active', createdAt: new Date().toISOString(), sampleData: true },
+  { id: 1, eventId: 1, sellerName: 'Jamie', sellerEmail: 'jamie@example.test', sellerPhone: '', ticketType: 'VIP', section: 'Row 2', quantity: 2, price: 85, currency: 'USD', notes: 'Seats are together. Mobile transfer available.', status: 'active', createdAt: new Date().toISOString(), sampleData: true },
 ];
 
 let nextDemoEventId = 4;
@@ -61,6 +58,16 @@ let nextDemoTicketId = 2;
 export function addDemoEvent(event) {
   const saved = { ...event, id: nextDemoEventId++, sampleData: true };
   demoEvents.unshift(saved);
+  return saved;
+}
+
+let nextDemoVenueId = 5;
+export function addDemoVenue(venue) {
+  const nextAvailableId = Math.max(nextDemoVenueId, ...demoVenues.map((item) => Number(item.id) + 1));
+  const saved = { ...venue, id: nextAvailableId, isSample: true };
+  nextDemoVenueId = nextAvailableId + 1;
+  demoVenues.push(saved);
+  demoAvailability.set(saved.id, new Map());
   return saved;
 }
 

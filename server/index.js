@@ -6,7 +6,7 @@ import path from 'node:path';
 import { databaseConfigured, pool, rows } from './db.js';
 import {
   demoVenues, demoAvailability, demoBookingRequests, addDemoBookingRequest,
-  demoEvents, demoTicketListings, addDemoEvent, addDemoTicketListing,
+  demoEvents, demoTicketListings, addDemoEvent, addDemoTicketListing, addDemoVenue,
 } from './mock-data.js';
 
 const app = express();
@@ -56,7 +56,7 @@ function requireAdmin(req, res, next) {
 }
 
 function localized(req, shqip, english) {
-  return String(req.headers['accept-language'] || 'sq').toLowerCase().startsWith('en') ? english : shqip;
+  return String(req.headers['accept-language'] || 'en').toLowerCase().startsWith('en') ? english : shqip;
 }
 
 function makeEventSlug(title) {
@@ -68,10 +68,9 @@ function makeEventSlug(title) {
 function cleanEventInput(body, req) {
   const title = String(body?.title || '').trim();
   const titleEn = String(body?.titleEn || '').trim();
+  const venueId = Number(body?.venueId);
   const eventDate = String(body?.eventDate || '').trim();
   const startTime = String(body?.startTime || '').trim();
-  const venueName = String(body?.venueName || '').trim();
-  const city = String(body?.city || '').trim();
   const category = String(body?.category || '').trim();
   const description = String(body?.description || '').trim();
   const descriptionEn = String(body?.descriptionEn || '').trim();
@@ -82,17 +81,48 @@ function cleanEventInput(body, req) {
   if (!parsedDate || parsedDate.toISOString().slice(0, 10) !== eventDate) return { error: localized(req, 'Vendos një datë të vlefshme për eventin.', 'Enter a valid event date.') };
   if (title.length < 3 || title.length > 180 || (titleEn && (titleEn.length < 3 || titleEn.length > 180))
     || (descriptionEn && (descriptionEn.length < 20 || descriptionEn.length > 5000)) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)
-    || venueName.length < 2 || venueName.length > 180 || city.length < 2 || city.length > 120
+    || !Number.isSafeInteger(venueId) || venueId < 1
     || category.length < 2 || category.length > 80 || description.length < 20 || description.length > 5000
     || !/^https:\/\//i.test(imageUrl) || imageUrl.length > 600 || !['draft', 'published'].includes(status)) {
-    return { error: localized(req, 'Kontrollo titullin, orën, vendndodhjen, kategorinë dhe përshkrimin e eventit.', 'Check the title, time, location, category, and description.') };
+    return { error: localized(req, 'Kontrollo titullin, orën, venue-n, kategorinë dhe përshkrimin e eventit.', 'Check the title, time, venue, category, and description.') };
   }
-  return { event: { title, titleEn, eventDate, startTime, venueName, city, category, description, descriptionEn, imageUrl, status } };
+  return { event: { title, titleEn, venueId, eventDate, startTime, category, description, descriptionEn, imageUrl, status } };
+}
+
+function cleanVenueInput(body, req) {
+  const name = String(body?.name || '').trim();
+  const city = String(body?.city || '').trim();
+  const region = String(body?.region || '').trim();
+  const venueType = String(body?.venueType || '').trim();
+  const capacity = Number(body?.capacity);
+  const startingPrice = Number(body?.startingPrice);
+  const description = String(body?.description || '').trim();
+  const imageUrl = String(body?.imageUrl || '').trim();
+  if (name.length < 3 || name.length > 180 || city.length < 2 || city.length > 120 || region.length < 2 || region.length > 120
+    || venueType.length < 2 || venueType.length > 100 || !Number.isInteger(capacity) || capacity < 1 || capacity > 9999
+    || !Number.isInteger(startingPrice) || startingPrice < 1 || startingPrice > 2000000
+    || description.length < 20 || description.length > 5000 || !/^https:\/\//i.test(imageUrl) || imageUrl.length > 600) {
+    return { error: localized(req, 'Kontrollo emrin, vendndodhjen, kapacitetin, çmimin dhe përshkrimin e venue-t.', 'Check the venue name, location, capacity, price, and description.') };
+  }
+  return { venue: { name, city, region, venueType, capacity, startingPrice, description, imageUrl } };
 }
 
 async function publishedEvents() {
-  if (!databaseConfigured) return demoEvents.filter((event) => event.status === 'published' && event.eventDate >= new Date().toISOString().slice(0, 10));
-  return rows("SELECT id, slug, title, title_en AS titleEn, DATE_FORMAT(event_date, '%Y-%m-%d') AS eventDate, TIME_FORMAT(start_time, '%H:%i') AS startTime, venue_name AS venueName, city, category, description, description_en AS descriptionEn, image_url AS imageUrl, status FROM events WHERE status='published' AND event_date >= CURDATE() ORDER BY event_date, start_time");
+  if (!databaseConfigured) return demoEvents
+    .filter((event) => event.status === 'published' && event.eventDate >= new Date().toISOString().slice(0, 10))
+    .map((event) => {
+      const venue = demoVenues.find((item) => Number(item.id) === Number(event.venueId));
+      return venue ? { ...event, venueName: venue.name, city: venue.city, venueSlug: venue.slug, venueRegion: venue.region, venueType: venue.venueType, venueCapacity: venue.capacity, venueStartingPrice: venue.startingPrice, venueDescription: venue.description, venueImageUrl: venue.imageUrl } : event;
+    });
+  return rows("SELECT e.id, e.slug, e.title, e.title_en AS titleEn, DATE_FORMAT(e.event_date, '%Y-%m-%d') AS eventDate, TIME_FORMAT(e.start_time, '%H:%i') AS startTime, COALESCE(v.name, e.venue_name) AS venueName, COALESCE(v.city, e.city) AS city, v.id AS venueId, v.slug AS venueSlug, v.region AS venueRegion, v.venue_type AS venueType, v.capacity AS venueCapacity, v.starting_price AS venueStartingPrice, v.description AS venueDescription, v.image_url AS venueImageUrl, e.category, e.description, e.description_en AS descriptionEn, e.image_url AS imageUrl, e.status FROM events e LEFT JOIN event_venue_links l ON l.event_id=e.id LEFT JOIN venues v ON v.id=l.venue_id WHERE e.status='published' AND e.event_date >= CURDATE() ORDER BY e.event_date, e.start_time");
+}
+
+function venuePayload(row) {
+  return {
+    id: row.id, slug: row.slug, name: row.name, city: row.city, region: row.region,
+    venueType: row.venueType, capacity: Number(row.capacity), startingPrice: Number(row.startingPrice),
+    description: row.description, imageUrl: row.imageUrl, isSample: Boolean(row.isSample),
+  };
 }
 
 function cookieOptions() {
@@ -236,6 +266,46 @@ function laterIso(days) {
   return date.toISOString().slice(0, 10);
 }
 
+app.get('/api/venues', async (req, res, next) => {
+  try {
+    const venues = await allVenues();
+    const requestedDate = typeof req.query.date === 'string' ? req.query.date : '';
+    const city = typeof req.query.city === 'string' ? req.query.city.trim().toLowerCase() : '';
+    const guests = Number(req.query.guests || 0);
+    const availability = await availabilityFor(venues.map((venue) => Number(venue.id)), todayIso(), laterIso(120));
+    const datesByVenue = new Map(venues.map((venue) => [Number(venue.id), []]));
+    for (const date of availability) {
+      if (date.status === 'open') datesByVenue.get(Number(date.venueId))?.push(date.date);
+    }
+    const counts = new Map();
+    if (!databaseConfigured) {
+      for (const event of demoEvents) {
+        if (event.status === 'published' && event.venueId) counts.set(Number(event.venueId), (counts.get(Number(event.venueId)) || 0) + 1);
+      }
+    } else if (venues.length) {
+      const placeholders = venues.map(() => '?').join(',');
+      const rowsWithCounts = await rows(`SELECT l.venue_id AS venueId, COUNT(*) AS eventCount FROM event_venue_links l JOIN events e ON e.id=l.event_id WHERE e.status='published' AND e.event_date >= CURDATE() AND l.venue_id IN (${placeholders}) GROUP BY l.venue_id`, venues.map((venue) => venue.id));
+      for (const item of rowsWithCounts) counts.set(Number(item.venueId), Number(item.eventCount));
+    }
+    const filteredVenues = venues
+      .filter((venue) => !city || `${venue.city} ${venue.region}`.toLowerCase().includes(city))
+      .filter((venue) => !guests || Number(venue.capacity) >= guests)
+      .filter((venue) => !requestedDate || (datesByVenue.get(Number(venue.id)) || []).includes(requestedDate));
+    res.json({ venues: filteredVenues.map((venue) => ({ ...venuePayload(venue), eventCount: counts.get(Number(venue.id)) || 0, availableDates: datesByVenue.get(Number(venue.id)) || [] })), sampleData: !databaseConfigured });
+  } catch (error) { next(error); }
+});
+
+app.get('/api/venues/:slug', async (req, res, next) => {
+  try {
+    const venue = (await allVenues()).find((item) => item.slug === req.params.slug);
+    if (!venue) return res.status(404).json({ error: localized(req, 'Venue not found.', 'Venue not found.') });
+    const events = (await publishedEvents()).filter((event) => Number(event.venueId) === Number(venue.id));
+    const dates = await availabilityFor([Number(venue.id)], todayIso(), laterIso(120));
+    const availableDates = dates.filter((item) => item.status === 'open').map((item) => item.date);
+    res.json({ venue: { ...venuePayload(venue), availableDates }, events, sampleData: !databaseConfigured || Boolean(venue.isSample) });
+  } catch (error) { next(error); }
+});
+
 app.get('/api/events', async (req, res, next) => {
   try {
     const events = await publishedEvents();
@@ -284,7 +354,7 @@ app.post('/api/events/:slug/tickets', async (req, res, next) => {
     if (sellerName.length < 2 || sellerName.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sellerEmail) || sellerEmail.length > 190
       || sellerPhone.length > 40 || ticketType.length < 2 || ticketType.length > 80 || section.length > 100
       || !Number.isInteger(quantity) || quantity < 1 || quantity > 20 || !Number.isFinite(price) || price <= 0 || price > 10000000
-      || !['ALL', 'EUR'].includes(currency) || notes.length > 1000) {
+      || !['USD', 'EUR', 'GBP'].includes(currency) || notes.length > 1000) {
       return res.status(400).json({ error: localized(req, 'Kontrollo kontaktin, llojin, sasinë dhe çmimin e biletës.', 'Check the contact details, ticket type, quantity, and price.') });
     }
     const listing = { eventId: Number(event.id), sellerName, sellerEmail, sellerPhone, ticketType, section, quantity, price, currency, notes };
@@ -326,10 +396,55 @@ app.post('/api/admin/logout', (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/admin/venues', requireAdmin, async (_req, res, next) => {
+  try { res.json({ venues: (await allVenues()).map(venuePayload) }); }
+  catch (error) { next(error); }
+});
+
+app.post('/api/admin/venues', requireAdmin, async (req, res, next) => {
+  try {
+    const validation = cleanVenueInput(req.body, req);
+    if (validation.error) return res.status(400).json({ error: validation.error });
+    const venue = { ...validation.venue, slug: slugFor(validation.venue.name) };
+    let saved;
+    if (!databaseConfigured) {
+      saved = addDemoVenue(venue);
+    } else {
+      const result = await rows('INSERT INTO venues (slug, name, city, region, venue_type, capacity, starting_price, description, image_url, is_sample) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)',
+        [venue.slug, venue.name, venue.city, venue.region, venue.venueType, venue.capacity, venue.startingPrice, venue.description, venue.imageUrl]);
+      saved = { ...venue, id: result.insertId, isSample: false };
+    }
+    res.status(201).json({ venue: venuePayload(saved) });
+  } catch (error) { next(error); }
+});
+
+app.put('/api/admin/venues/:id', requireAdmin, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid venue id.' });
+    const validation = cleanVenueInput(req.body, req);
+    if (validation.error) return res.status(400).json({ error: validation.error });
+    const venue = validation.venue;
+    let saved;
+    if (!databaseConfigured) {
+      const existing = demoVenues.find((item) => Number(item.id) === id);
+      if (!existing) return res.status(404).json({ error: 'Venue not found.' });
+      Object.assign(existing, venue);
+      saved = existing;
+    } else {
+      const result = await rows('UPDATE venues SET name=?, city=?, region=?, venue_type=?, capacity=?, starting_price=?, description=?, image_url=? WHERE id=?',
+        [venue.name, venue.city, venue.region, venue.venueType, venue.capacity, venue.startingPrice, venue.description, venue.imageUrl, id]);
+      if (!result.affectedRows) return res.status(404).json({ error: 'Venue not found.' });
+      saved = { ...venue, id, isSample: false };
+    }
+    res.json({ venue: venuePayload(saved) });
+  } catch (error) { next(error); }
+});
+
 app.get('/api/admin/events', requireAdmin, async (_req, res, next) => {
   try {
     const events = databaseConfigured
-      ? await rows("SELECT id, slug, title, title_en AS titleEn, DATE_FORMAT(event_date, '%Y-%m-%d') AS eventDate, TIME_FORMAT(start_time, '%H:%i') AS startTime, venue_name AS venueName, city, category, description, description_en AS descriptionEn, image_url AS imageUrl, status FROM events ORDER BY event_date DESC, created_at DESC")
+      ? await rows("SELECT e.id, e.slug, e.title, e.title_en AS titleEn, DATE_FORMAT(e.event_date, '%Y-%m-%d') AS eventDate, TIME_FORMAT(e.start_time, '%H:%i') AS startTime, COALESCE(v.name, e.venue_name) AS venueName, COALESCE(v.city, e.city) AS city, v.id AS venueId, v.slug AS venueSlug, e.category, e.description, e.description_en AS descriptionEn, e.image_url AS imageUrl, e.status FROM events e LEFT JOIN event_venue_links l ON l.event_id=e.id LEFT JOIN venues v ON v.id=l.venue_id ORDER BY e.event_date DESC, e.created_at DESC")
       : demoEvents;
     res.json({ events });
   } catch (error) { next(error); }
@@ -339,14 +454,29 @@ app.post('/api/admin/events', requireAdmin, async (req, res, next) => {
   try {
     const validation = cleanEventInput(req.body, req);
     if (validation.error) return res.status(400).json({ error: validation.error });
-    const event = { ...validation.event, slug: makeEventSlug(validation.event.title) };
+    const foundVenue = databaseConfigured
+      ? (await rows('SELECT id, name, city FROM venues WHERE id=? LIMIT 1', [validation.event.venueId]))[0]
+      : demoVenues.find((venue) => Number(venue.id) === validation.event.venueId);
+    if (!foundVenue) return res.status(400).json({ error: localized(req, 'Zgjidh një venue ekzistues.', 'Choose an existing venue.') });
+    const event = { ...validation.event, venueName: foundVenue.name, city: foundVenue.city, slug: makeEventSlug(validation.event.title) };
     let saved;
     if (!databaseConfigured) {
       saved = addDemoEvent(event);
     } else {
-      const result = await rows('INSERT INTO events (slug, title, title_en, event_date, start_time, venue_name, city, category, description, description_en, image_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [event.slug, event.title, event.titleEn, event.eventDate, event.startTime, event.venueName, event.city, event.category, event.description, event.descriptionEn, event.imageUrl, event.status]);
-      saved = { ...event, id: result.insertId };
+      const connection = await pool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [inserted] = await connection.execute('INSERT INTO events (slug, title, title_en, event_date, start_time, venue_name, city, category, description, description_en, image_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [event.slug, event.title, event.titleEn, event.eventDate, event.startTime, event.venueName, event.city, event.category, event.description, event.descriptionEn, event.imageUrl, event.status]);
+        await connection.execute('INSERT INTO event_venue_links (event_id, venue_id) VALUES (?, ?)', [inserted.insertId, event.venueId]);
+        await connection.commit();
+        saved = { ...event, id: inserted.insertId };
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      } finally {
+        connection.release();
+      }
     }
     res.status(201).json({ event: saved });
   } catch (error) { next(error); }
@@ -407,10 +537,6 @@ app.put('/api/admin/tickets/:id', requireAdmin, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-app.use(['/api/venues', '/api/owner', '/api/auth'], (req, res) => {
-  res.status(410).json({ error: localized(req, 'Ky seksion nuk është më aktiv.', 'This section is no longer available.') });
-});
-
 app.get('/api/health', async (_req, res) => {
   if (!databaseConfigured) return res.json({ status: 'ok', storage: 'demo' });
   try {
@@ -418,42 +544,6 @@ app.get('/api/health', async (_req, res) => {
     res.json({ status: 'ok', storage: 'mysql' });
   } catch {
     res.status(503).json({ status: 'error', storage: 'mysql', database: 'unavailable' });
-  }
-});
-
-app.get('/api/venues', async (req, res, next) => {
-  try {
-    const venues = await allVenues();
-    const from = todayIso();
-    const to = laterIso(120);
-    const availability = await availabilityFor(venues.map((venue) => venue.id), from, to);
-    const byVenue = new Map(venues.map((venue) => [Number(venue.id), []]));
-    for (const date of availability) {
-      if (date.status === 'open') byVenue.get(Number(date.venueId))?.push(date.date);
-    }
-    const requestedDate = typeof req.query.date === 'string' ? req.query.date : '';
-    const city = typeof req.query.city === 'string' ? req.query.city.trim().toLowerCase() : '';
-    const guests = Number(req.query.guests || 0);
-    const result = venues
-      .map((venue) => ({ ...venue, availableDates: byVenue.get(Number(venue.id)) || [] }))
-      .filter((venue) => !city || `${venue.city} ${venue.region}`.toLowerCase().includes(city))
-      .filter((venue) => !guests || Number(venue.capacity) >= guests)
-      .filter((venue) => !requestedDate || venue.availableDates.includes(requestedDate));
-    res.json({ venues: result, sampleData: !databaseConfigured || venues.some((venue) => Boolean(venue.isSample)) });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.get('/api/venues/:slug', async (req, res, next) => {
-  try {
-    const venues = await allVenues();
-    const venue = venues.find((item) => item.slug === req.params.slug);
-    if (!venue) return res.status(404).json({ error: 'Venue not found.' });
-    const dates = await availabilityFor([venue.id], todayIso(), laterIso(120));
-    res.json({ venue: { ...venue, availableDates: dates.filter((item) => item.status === 'open').map((item) => item.date) }, sampleData: !databaseConfigured || Boolean(venue.isSample) });
-  } catch (error) {
-    next(error);
   }
 });
 
@@ -756,7 +846,7 @@ if (isProduction) {
 }
 
 app.use((error, _req, res, _next) => {
-  console.error(error);
+  console.error('Request failed:', error.code || error.name || 'UNKNOWN');
   res.status(500).json({ error: 'Something went wrong. Please try again.' });
 });
 
