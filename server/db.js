@@ -1,21 +1,22 @@
 import mysql from 'mysql2/promise';
 
-const required = ['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD'];
-export const databaseConfigured = required.every((name) => process.env[name]);
+const databaseUrl = process.env.DATABASE_URL;
+export const databaseConfigured = Boolean(databaseUrl);
 
 export const pool = databaseConfigured
-  ? mysql.createPool({
-      host: process.env.DB_HOST,
-      port: Number(process.env.DB_PORT || 3306),
-      database: process.env.DB_NAME,
-      user: process.env.DB_USER,
-      password: process.env.DB_PASSWORD,
+  ? mysql.createPool(databaseUrl, {
       waitForConnections: true,
       connectionLimit: 5,
       dateStrings: true,
       timezone: 'Z',
     })
   : null;
+
+if (pool) {
+  pool.query('SELECT 1')
+    .then(() => console.log('Connected to MySQL'))
+    .catch((error) => console.error('MySQL connection error:', error.message));
+}
 
 export async function rows(sql, params = []) {
   if (!pool) throw new Error('Database is not configured.');

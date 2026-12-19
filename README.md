@@ -21,14 +21,14 @@ Preview changes last for the current server run only. This mode is for exploring
 ## Use a MySQL database
 
 1. Create a MySQL database and user in Hostinger hPanel.
-2. Copy `.env.example` to `.env` for local work, then enter the database credentials.
+2. Copy `.env.example` to `.env` for local work, then replace the `DATABASE_URL` template with the connection details from hPanel.
 3. Set `SEED_OWNER_EMAIL` and a `SEED_OWNER_PASSWORD` with at least 12 characters.
 4. Run `npm run seed` to create the schema, clearly marked sample listings, and the initial owner login.
 
 For a production database, configure the environment variables in Hostinger rather than uploading `.env`:
 
 - `NODE_ENV=production`
-- `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`
+- `DATABASE_URL` (a MySQL connection URL; URL-encode reserved characters in the password)
 
 Once connected, owner sign-ins use database-backed accounts and session cookies. Run `npm run add-venue` to create a venue listing and its first owner account; the owner can then sign in and manage open dates. The seeded listings are examples and should be replaced before launch.
 
