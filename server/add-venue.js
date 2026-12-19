@@ -5,7 +5,7 @@ import { stdin as input, stdout as output } from 'node:process';
 import { pool, databaseConfigured } from './db.js';
 
 if (!databaseConfigured) {
-  console.error('Set DB_HOST, DB_NAME, DB_USER, and DB_PASSWORD before adding a venue.');
+  console.error('Set DB_HOST, DB_PORT, DB_NAME, DB_USER, and DB_PASSWORD before adding a venue.');
   process.exit(1);
 }
 

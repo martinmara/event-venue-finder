@@ -7,13 +7,17 @@ import { databaseConfigured, pool, rows } from './db.js';
 import { demoVenues, demoAvailability } from './mock-data.js';
 
 const app = express();
-const port = Number(process.env.PORT || 3000);
+const port = process.env.PORT === undefined ? 3000 : Number(process.env.PORT);
 const isProduction = process.env.NODE_ENV === 'production';
 const demoSessions = new Map();
 const root = path.dirname(fileURLToPath(import.meta.url));
 
 if (isProduction && !databaseConfigured) {
-  throw new Error('Production requires Hostinger MySQL credentials. Configure DB_HOST, DB_NAME, DB_USER, and DB_PASSWORD.');
+  throw new Error('Production requires DB_HOST, DB_PORT, DB_NAME, DB_USER, and DB_PASSWORD. This app does not use DATABASE_URL.');
+}
+
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error('PORT must be a valid TCP port number.');
 }
 
 app.disable('x-powered-by');
@@ -241,7 +245,7 @@ app.use((error, _req, res, _next) => {
   res.status(500).json({ error: 'Something went wrong. Please try again.' });
 });
 
-app.listen(port, () => console.log(`Gather app listening on http://localhost:${port}`));
+app.listen(port, '0.0.0.0', () => console.log(`Gather app listening on port ${port}`));
 
 if (pool) {
   const shutdown = async () => {

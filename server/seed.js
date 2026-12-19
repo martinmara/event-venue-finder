@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { rows, pool, databaseConfigured } from './db.js';
 
 if (!databaseConfigured) {
-  console.error('Set DB_HOST, DB_NAME, DB_USER, and DB_PASSWORD before seeding.');
+  console.error('Set DB_HOST, DB_PORT, DB_NAME, DB_USER, and DB_PASSWORD before seeding.');
   process.exit(1);
 }
 const email = process.env.SEED_OWNER_EMAIL || 'owner@example.com';
