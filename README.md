@@ -1,6 +1,6 @@
 # Gather — Event Venue Finder
 
-A React and Node.js venue marketplace. Guests can filter venues by city, date, capacity, venue style, and budget; save favorites; see owner-managed open dates; and send booking requests. Venue owners can manage availability, open weekends in one step, and review or update request statuses from a private dashboard.
+A React and Node.js venue marketplace. Guests can filter venues by city, date, capacity, venue style, and budget; save favorites; see owner-managed open dates; and send booking requests. Venue owners can create an account and venue listing, then update their public profile, availability, and booking requests from a private dashboard.
 
 The first version uses an owner-managed calendar. Google, Outlook, and iCal connections are not wired up yet. Local preview data is labeled as sample data; seeded database venues are also marked as sample listings.
 
@@ -16,7 +16,7 @@ The React site runs on Vite and proxies `/api` requests to the Express server. W
 - Email: `owner@gather.demo`
 - Password: `demo1234`
 
-Preview availability and booking requests last for the current server run only. Saved venues stay in the browser. This mode is for exploring the interface, not for storing real venue availability or inquiries.
+Preview registrations, availability, and booking requests last for the current server run only. Saved venues stay in the browser. This mode is for exploring the interface, not for storing real venue accounts, availability, or inquiries.
 
 ## Use a MySQL database
 
@@ -34,7 +34,7 @@ For a production database, configure the environment variables in Hostinger rath
 
 The server uses these individual `DB_*` variables as its only database configuration source. For a database hosted on the same Hostinger account, set `DB_HOST=127.0.0.1` and `DB_PORT=3306`; the `srvNNNN.hstgr.io` address is for remote connections. `DATABASE_URL` is ignored; the app logs that it is ignored when present. The server binds to `0.0.0.0` and uses the hosting platform's `PORT`; it falls back to `3000` only when `PORT` is undefined locally.
 
-Once connected, owner sign-ins use database-backed accounts and session cookies. Run `npm run add-venue` to create a venue listing and its first owner account; the owner can then sign in and manage open dates. The seeded listings are examples and should be replaced before launch.
+Once connected, self-service owner registration creates a database-backed venue listing and owner account. Passwords are stored as scrypt hashes, and owner sign-ins use HTTP-only session cookies. The dashboard lets owners edit their listing, manage open dates, and review requests. `npm run add-venue` remains available for creating an account from the command line. Seeded listings are examples and should be replaced before launch.
 
 ## Deploy on Hostinger
 

@@ -206,30 +206,106 @@ function VenueDialog({ venue, selectedDate, onClose }) {
   </div>;
 }
 
-function LoginView({ sampleData, onLogin, onBack }) {
-  const [email, setEmail] = useState(sampleData ? 'owner@gather.demo' : '');
-  const [password, setPassword] = useState(sampleData ? 'demo1234' : '');
+function AuthView({ sampleData, onLogin, onRegister, onBack, onModeChange, initialMode = 'login' }) {
+  const [mode, setMode] = useState(initialMode);
+  const showDemoCredentials = sampleData && initialMode === 'login';
+  const [details, setDetails] = useState({
+    email: showDemoCredentials ? 'owner@gather.demo' : '', password: showDemoCredentials ? 'demo1234' : '', passwordConfirm: '',
+    venueName: '', city: '', region: '', venueType: 'Garden & greenhouse', capacity: '', startingPrice: '', description: '',
+  });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  function changeMode(nextMode) {
+    setMode(nextMode);
+    setError('');
+    onModeChange(nextMode);
+  }
   async function submit(event) {
     event.preventDefault();
     setError('');
+    if (mode === 'register' && details.password !== details.passwordConfirm) {
+      setError('Your passwords do not match.');
+      return;
+    }
     setBusy(true);
-    try { await onLogin(email, password); } catch (err) { setError(err.message); } finally { setBusy(false); }
+    try {
+      if (mode === 'register') await onRegister({ ...details, capacity: Number(details.capacity), startingPrice: Number(details.startingPrice) });
+      else await onLogin(details.email, details.password);
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
   }
   return <main className="portal-shell">
-    <section className="portal-intro"><button className="back-link" onClick={onBack}>← Back to venues</button><div className="portal-copy"><span className="portal-mark">g.</span><span className="eyebrow">FOR VENUE OWNERS</span><h1>Your calendar.<br /><em>Your call.</em></h1><p>Keep your open dates up to date, and help the right people find a date that works.</p><div className="portal-note"><Mark /> <span>Changes appear on your public listing as soon as you save.</span></div></div><span className="portal-foot">Made for the good days.</span></section>
-    <section className="portal-form-wrap"><form className="login-card" onSubmit={submit}><span className="eyebrow">WELCOME BACK</span><h2>Sign in to your venue</h2><p className="form-subtitle">Manage availability for your space.</p>
-      <label className="input-label">Email address<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required placeholder="you@yourvenue.com" /></label>
-      <label className="input-label">Password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required placeholder="Your password" /></label>
+    <section className="portal-intro"><button className="back-link" onClick={onBack}>← Back to venues</button><div className="portal-copy"><span className="portal-mark">g.</span><span className="eyebrow">THE OWNER STUDIO</span><h1>Make room for<br /><em>what’s next.</em></h1><p>Keep your calendar current, meet great clients, and make your venue page yours.</p><div className="portal-note"><Mark /> <span>Your open dates appear in search as soon as you save.</span></div></div><span className="portal-foot">A thoughtful home for your venue.</span></section>
+    <section className="portal-form-wrap"><form className={`login-card auth-card ${mode === 'register' ? 'is-registering' : ''}`} onSubmit={submit}>
+      <span className="eyebrow">{mode === 'register' ? 'START YOUR VENUE PAGE' : 'WELCOME BACK'}</span>
+      <h2>{mode === 'register' ? 'Create your owner account' : 'Sign in to your venue'}</h2>
+      <p className="form-subtitle">{mode === 'register' ? 'Your account and first listing are set up together.' : 'Manage your availability, requests, and venue details.'}</p>
+      <div className="auth-switch" role="tablist" aria-label="Account access">
+        <button type="button" role="tab" aria-selected={mode === 'login'} className={mode === 'login' ? 'is-active' : ''} onClick={() => changeMode('login')}>Sign in</button>
+        <button type="button" role="tab" aria-selected={mode === 'register'} className={mode === 'register' ? 'is-active' : ''} onClick={() => changeMode('register')}>Create account</button>
+      </div>
+      {mode === 'register' && <>
+        <div className="auth-form-section"><span className="auth-step">01</span><strong>Your venue</strong></div>
+        <label className="input-label">Venue name<input value={details.venueName} onChange={(event) => setDetails({ ...details, venueName: event.target.value })} required minLength="3" maxLength="180" autoComplete="organization" placeholder="The Willow House" /></label>
+        <div className="auth-field-pair"><label className="input-label">City<input value={details.city} onChange={(event) => setDetails({ ...details, city: event.target.value })} required minLength="2" maxLength="120" placeholder="Brooklyn" /></label><label className="input-label">State or region<input value={details.region} onChange={(event) => setDetails({ ...details, region: event.target.value })} required minLength="2" maxLength="120" placeholder="New York" /></label></div>
+        <div className="auth-field-pair"><label className="input-label">Space style<select value={details.venueType} onChange={(event) => setDetails({ ...details, venueType: event.target.value })}><option>Garden & greenhouse</option><option>Barn & estate</option><option>Loft & studio</option><option>Coastal & outdoor</option><option>Restaurant</option><option>Hotel</option><option>Other</option></select></label><label className="input-label">Guest capacity<input type="number" min="1" max="9999" value={details.capacity} onChange={(event) => setDetails({ ...details, capacity: event.target.value })} required placeholder="120" /></label></div>
+        <label className="input-label">Starting price (USD)<input type="number" min="1" max="2000000" value={details.startingPrice} onChange={(event) => setDetails({ ...details, startingPrice: event.target.value })} required placeholder="2500" /></label>
+        <label className="input-label">A little about your space<textarea value={details.description} onChange={(event) => setDetails({ ...details, description: event.target.value })} required minLength="20" maxLength="2000" rows="3" placeholder="What makes your venue a lovely place to gather?" /></label>
+        <div className="auth-form-section"><span className="auth-step">02</span><strong>Your sign-in</strong></div>
+      </>}
+      <label className="input-label">Email address<input type="email" autoComplete="email" value={details.email} onChange={(event) => setDetails({ ...details, email: event.target.value })} required maxLength="190" placeholder="you@yourvenue.com" /></label>
+      <label className="input-label">Password<input type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={details.password} onChange={(event) => setDetails({ ...details, password: event.target.value })} required minLength={mode === 'register' ? 10 : 1} maxLength="128" placeholder={mode === 'register' ? 'At least 10 characters' : 'Your password'} /></label>
+      {mode === 'register' && <>
+        <label className="input-label">Confirm password<input type="password" autoComplete="new-password" value={details.passwordConfirm} onChange={(event) => setDetails({ ...details, passwordConfirm: event.target.value })} required minLength="10" maxLength="128" placeholder="Type it again" /></label>
+        <p className="auth-helper">Use at least 10 characters. Your password is stored as a secure hash.</p>
+      </>}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <button className="button button-dark login-submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <Mark kind="arrow" /></button>
-      {sampleData && <div className="demo-login"><span className="demo-dot" /><div><strong>Preview account</strong><span>Sample data for exploring the calendar.</span></div><button type="button" onClick={() => { setEmail('owner@gather.demo'); setPassword('demo1234'); }}>Fill details</button></div>}
+      <button className="button button-dark login-submit" disabled={busy}>{busy ? (mode === 'register' ? 'Creating your account…' : 'Signing in…') : (mode === 'register' ? 'Create account & listing' : 'Sign in')} <Mark kind="arrow" /></button>
+      {sampleData && mode === 'login' && <div className="demo-login"><span className="demo-dot" /><div><strong>Preview account</strong><span>Sample data for exploring the calendar.</span></div><button type="button" onClick={() => setDetails({ ...details, email: 'owner@gather.demo', password: 'demo1234' })}>Fill details</button></div>}
+      {mode === 'register' && sampleData && <p className="preview-note">Preview accounts last only while this demo server is running.</p>}
     </form></section>
   </main>;
 }
 
-function OwnerCalendar({ owner, sampleData, onBack, onLogout }) {
+function OwnerProfileForm({ owner, onOwnerUpdate, onBack }) {
+  const [profile, setProfile] = useState(() => ({ ...(owner.venue || {}) }));
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => { setProfile({ ...(owner.venue || {}) }); }, [owner.venue]);
+
+  async function save(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await api('/api/owner/profile', {
+        method: 'PUT',
+        body: JSON.stringify({ ...profile, capacity: Number(profile.capacity), startingPrice: Number(profile.startingPrice) }),
+      });
+      setProfile(result.owner.venue);
+      onOwnerUpdate(result.owner);
+      setNotice('Your venue details are saved.');
+    } catch (saveError) { setError(saveError.message); }
+    finally { setBusy(false); }
+  }
+
+  return <section className="profile-panel" id="venue-profile">
+    <div className="profile-panel-heading"><div><span className="eyebrow">YOUR PUBLIC LISTING</span><h2>Venue profile</h2><p>Keep your listing details current so guests know what to expect.</p></div><button type="button" onClick={onBack} className="profile-public-link">Preview public listing <Mark kind="arrow" /></button></div>
+    <form className="profile-form" onSubmit={save}>
+      <label className="input-label">Venue name<input value={profile.name || ''} onChange={(event) => setProfile({ ...profile, name: event.target.value })} required minLength="3" maxLength="180" /></label>
+      <div className="auth-field-pair"><label className="input-label">City<input value={profile.city || ''} onChange={(event) => setProfile({ ...profile, city: event.target.value })} required minLength="2" maxLength="120" /></label><label className="input-label">State or region<input value={profile.region || ''} onChange={(event) => setProfile({ ...profile, region: event.target.value })} required minLength="2" maxLength="120" /></label></div>
+      <div className="auth-field-pair"><label className="input-label">Space style<select value={profile.venueType || 'Other'} onChange={(event) => setProfile({ ...profile, venueType: event.target.value })}><option>Garden & greenhouse</option><option>Barn & estate</option><option>Loft & studio</option><option>Coastal & outdoor</option><option>Restaurant</option><option>Hotel</option><option>Other</option></select></label><label className="input-label">Guest capacity<input type="number" min="1" max="9999" value={profile.capacity || ''} onChange={(event) => setProfile({ ...profile, capacity: event.target.value })} required /></label></div>
+      <label className="input-label">Starting price (USD)<input type="number" min="1" max="2000000" value={profile.startingPrice || ''} onChange={(event) => setProfile({ ...profile, startingPrice: event.target.value })} required /></label>
+      <label className="input-label profile-description">About your space<textarea value={profile.description || ''} onChange={(event) => setProfile({ ...profile, description: event.target.value })} required minLength="20" maxLength="2000" rows="4" /></label>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {notice && <p className="profile-saved" role="status">✓ {notice}</p>}
+      <button className="button button-dark" disabled={busy}>{busy ? 'Saving changes…' : 'Save venue profile'} <Mark kind="arrow" /></button>
+    </form>
+  </section>;
+}
+
+function OwnerCalendar({ owner, sampleData, onBack, onLogout, onOwnerUpdate }) {
   const [month, setMonth] = useState(() => { const date = new Date(); date.setDate(1); return date; });
   const [dateMap, setDateMap] = useState({});
   const [requests, setRequests] = useState([]);
@@ -329,7 +405,8 @@ function OwnerCalendar({ owner, sampleData, onBack, onLogout }) {
   return <main className="owner-page">
     <section className="owner-top"><div><span className="eyebrow">VENUE PORTAL</span><h1>Good morning, <em>{owner.venueName || 'venue partner'}.</em></h1><p>Your availability, at a glance. Mark the dates you can host.</p></div><div className="owner-top-actions"><button className="button button-outline" onClick={onBack}>View public listing <Mark kind="arrow" /></button><button className="text-button" onClick={onLogout}>Sign out</button></div></section>
     {sampleData && <div className="sample-banner"><span className="demo-dot" /> Preview mode · Dates you change are only saved for this running demo.</div>}
-    <section className="calendar-panel">
+    <nav className="dashboard-nav" aria-label="Dashboard sections"><a href="#availability">Availability</a><a href="#venue-profile">Venue profile</a><a href="#booking-requests">Booking requests</a><span>{owner.venue?.city}{owner.venue?.region ? `, ${owner.venue.region}` : ''}</span></nav>
+    <section className="calendar-panel" id="availability">
       <div className="calendar-panel-header"><div><span className="eyebrow">YOUR AVAILABILITY</span><h2>{monthFormat.format(month)}</h2></div><div className="calendar-header-tools"><button className="quick-action" disabled={Boolean(saving)} onClick={() => {
         const weekendDates = monthDateKeys.filter((date) => {
           const weekday = dateFromKey(date).getDay();
@@ -352,7 +429,8 @@ function OwnerCalendar({ owner, sampleData, onBack, onLogout }) {
       {message && <div className="calendar-message" role="status">{message}</div>}
       <div className="calendar-bottom"><div><strong>How it works</strong><p>Open dates show up right away in search. Dates left unlisted stay hidden from couples browsing your venue.</p></div><div className="listing-preview"><span className="listing-check"><Mark /></span><span><strong>Your public listing</strong><small>Availability stays in sync</small></span><span className="listing-arrow">↗</span></div></div>
     </section>
-    <section className="requests-panel" id="requests">
+    <OwnerProfileForm owner={owner} onOwnerUpdate={onOwnerUpdate} onBack={onBack} />
+    <section className="requests-panel" id="booking-requests">
       <div className="requests-heading"><div><span className="eyebrow">THE PEOPLE REACHING OUT</span><h2>Booking requests</h2><p>Keep every date request in one place. Nothing is confirmed until you follow up.</p></div><label className="request-filter">Show<select value={requestStatus} onChange={(event) => setRequestStatus(event.target.value)}><option value="all">All requests</option><option value="new">New</option><option value="reviewing">Reviewing</option><option value="accepted">Accepted</option><option value="declined">Declined</option></select></label></div>
       {requestsError && <div className="error-panel"><span>{requestsError}</span><button className="text-button" onClick={loadRequests}>Try again</button></div>}
       {requestsLoading && <div className="requests-empty">Loading requests…</div>}
@@ -444,6 +522,18 @@ export default function App() {
     setPage('portal');
   }
 
+  async function register(details) {
+    const result = await api('/api/auth/register', { method: 'POST', body: JSON.stringify(details) });
+    setOwner(result.owner);
+    setPage('portal');
+    loadVenues();
+  }
+
+  function updateOwner(updatedOwner) {
+    setOwner(updatedOwner);
+    loadVenues();
+  }
+
   async function logout() {
     await api('/api/auth/logout', { method: 'POST', body: '{}' });
     setOwner(null);
@@ -457,10 +547,10 @@ export default function App() {
   }
 
   return <div className="app-shell">
-    <Header onPortal={() => setPage(owner ? 'portal' : 'login')} onBrowse={() => setPage('home')} page={page} owner={owner} />
-    {page === 'login' && <LoginView sampleData={sampleData} onLogin={login} onBack={() => setPage('home')} />}
-    {page === 'portal' && owner && <OwnerCalendar owner={owner} sampleData={sampleData} onBack={() => { setPage('home'); loadVenues(); }} onLogout={logout} />}
-    {page === 'portal' && !owner && <LoginView sampleData={sampleData} onLogin={login} onBack={() => setPage('home')} />}
+    <Header onPortal={() => setPage(owner ? 'portal' : 'register')} onBrowse={() => setPage('home')} page={page} owner={owner} />
+    {(page === 'login' || page === 'register') && <AuthView sampleData={sampleData} onLogin={login} onRegister={register} initialMode={page === 'register' ? 'register' : 'login'} onModeChange={(mode) => setPage(mode)} onBack={() => setPage('home')} />}
+    {page === 'portal' && owner && <OwnerCalendar owner={owner} sampleData={sampleData} onBack={() => { setPage('home'); loadVenues(); }} onLogout={logout} onOwnerUpdate={updateOwner} />}
+    {page === 'portal' && !owner && <AuthView sampleData={sampleData} onLogin={login} onRegister={register} initialMode="login" onModeChange={(mode) => setPage(mode)} onBack={() => setPage('home')} />}
     {page === 'home' && <>
       <main>
         <section className="hero">
@@ -492,7 +582,7 @@ export default function App() {
           {!loading && !error && visibleVenues.length > 0 && <div className="browse-more"><span>Still dreaming? There are more lovely places out there.</span><button onClick={resetFilters}>Clear filters <span>↗</span></button></div>}
         </section>
         <section className="how-section" id="how-it-works"><div className="how-copy"><span className="eyebrow">NO MORE MAYBE</span><h2>From “is it free?”<br />to <em>“it’s happening.”</em></h2><p>Every open date comes straight from the venue. Find the place, see the date, make the day yours.</p></div><div className="how-steps"><article><span>01</span><div><h3>Find your kind of place</h3><p>Search by city, guest count, and the date that matters.</p></div><i>⌕</i></article><article><span>02</span><div><h3>See what’s actually open</h3><p>Availability is updated by the people who know their calendar best.</p></div><i>▦</i></article><article><span>03</span><div><h3>Start planning the good part</h3><p>Reach out to the venue with a date already in mind.</p></div><i>↗</i></article></div></section>
-        <section className="owner-cta"><div><span className="eyebrow">A NOTE TO VENUE OWNERS</span><h2>Your calendar is a <em>good first hello.</em></h2><p>Keep your dates current. Let the right people find their way to your door.</p></div><button className="button button-light" onClick={() => setPage(owner ? 'portal' : 'login')}>Manage your availability <Mark kind="arrow" /></button><span className="cta-spark">✳</span></section>
+        <section className="owner-cta"><div><span className="eyebrow">A NOTE TO VENUE OWNERS</span><h2>Your calendar is a <em>good first hello.</em></h2><p>Keep your dates current. Let the right people find their way to your door.</p></div><button className="button button-light" onClick={() => setPage(owner ? 'portal' : 'register')}>{owner ? 'Manage your availability' : 'Create your venue page'} <Mark kind="arrow" /></button><span className="cta-spark">✳</span></section>
       </main>
       <footer className="site-footer"><button className="wordmark" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}><span className="wordmark-icon"><i /><i /><i /><i /></span>gather<span className="wordmark-period">.</span></button><span>Made for the days worth gathering for.</span><span>© 2026 Gather</span></footer>
     </>}

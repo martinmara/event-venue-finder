@@ -10,6 +10,7 @@ const app = express();
 const port = process.env.PORT === undefined ? 3000 : Number(process.env.PORT);
 const isProduction = process.env.NODE_ENV === 'production';
 const demoSessions = new Map();
+const demoOwners = new Map();
 const eventTypes = new Set(['Wedding', 'Birthday', 'Private dinner', 'Corporate event', 'Other']);
 const requestStatuses = new Set(['new', 'reviewing', 'accepted', 'declined']);
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -46,13 +47,13 @@ function safeCompare(left, right) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-async function createSession(res, ownerId, venue) {
+async function createSession(res, ownerId, venue, email = '') {
   const token = randomBytes(32).toString('hex');
   if (databaseConfigured) {
     const hash = tokenHash(token);
     await rows('INSERT INTO owner_sessions (token_hash, owner_id, expires_at) VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 14 DAY))', [hash, ownerId]);
   } else {
-    demoSessions.set(token, { ownerId, venue });
+    demoSessions.set(token, { ownerId, email, venue });
   }
   res.setHeader('Set-Cookie', `gather_session=${encodeURIComponent(token)}; ${cookieOptions()}`);
 }
@@ -62,12 +63,68 @@ async function getOwner(req) {
   if (!token) return null;
   if (!databaseConfigured) return demoSessions.get(token) || null;
   const sessions = await rows(
-    `SELECT o.id AS ownerId, o.email, v.id AS venueId, v.name AS venueName, v.slug AS venueSlug
+    `SELECT o.id AS ownerId, o.email, v.id AS venueId, v.name AS venueName, v.slug AS venueSlug,
+            v.name, v.city, v.region, v.venue_type AS venueType, v.capacity,
+            v.starting_price AS startingPrice, v.description, v.image_url AS imageUrl
      FROM owner_sessions s JOIN venue_owners o ON o.id=s.owner_id JOIN venues v ON v.id=o.venue_id
      WHERE s.token_hash=? AND s.expires_at > UTC_TIMESTAMP() LIMIT 1`,
     [tokenHash(token)],
   );
   return sessions[0] || null;
+}
+
+function ownerPayload(owner) {
+  return {
+    email: owner.email,
+    venueName: owner.venueName || owner.name || owner.venue?.name,
+    venueSlug: owner.venueSlug || owner.slug || owner.venue?.slug,
+    venue: {
+      name: owner.name || owner.venue?.name || owner.venueName,
+      slug: owner.slug || owner.venue?.slug || owner.venueSlug,
+      city: owner.city || owner.venue?.city || '',
+      region: owner.region || owner.venue?.region || '',
+      venueType: owner.venueType || owner.venue?.venueType || '',
+      capacity: owner.capacity || owner.venue?.capacity || 0,
+      startingPrice: owner.startingPrice || owner.venue?.startingPrice || 0,
+      description: owner.description || owner.venue?.description || '',
+      imageUrl: owner.imageUrl || owner.venue?.imageUrl || '',
+    },
+  };
+}
+
+function validEmail(email) {
+  return email.length <= 190 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function hashPassword(password, salt = randomBytes(16).toString('hex')) {
+  return { salt, hash: scryptSync(password, salt, 64).toString('hex') };
+}
+
+function validateVenueRegistration(body) {
+  const email = String(body?.email || '').trim().toLowerCase();
+  const password = String(body?.password || '');
+  const name = String(body?.venueName || '').trim();
+  const city = String(body?.city || '').trim();
+  const region = String(body?.region || '').trim();
+  const venueType = String(body?.venueType || '').trim();
+  const capacity = Number(body?.capacity);
+  const startingPrice = Number(body?.startingPrice);
+  const description = String(body?.description || '').trim();
+  if (!validEmail(email)) return { error: 'Enter a valid email address.' };
+  if (password.length < 10 || password.length > 128) return { error: 'Use a password between 10 and 128 characters.' };
+  if (name.length < 3 || name.length > 180 || city.length < 2 || city.length > 120 || region.length < 2 || region.length > 120) {
+    return { error: 'Enter a venue name, city, and state or region.' };
+  }
+  if (!venueType || venueType.length > 100 || !Number.isInteger(capacity) || capacity < 1 || capacity > 9999 || !Number.isInteger(startingPrice) || startingPrice < 1 || startingPrice > 2000000) {
+    return { error: 'Check the venue type, guest capacity, and starting price.' };
+  }
+  if (description.length < 20 || description.length > 2000) return { error: 'Add a short description between 20 and 2,000 characters.' };
+  return { values: { email, password, name, city, region, venueType, capacity, startingPrice, description } };
+}
+
+function slugFor(name) {
+  const base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 85) || 'venue';
+  return `${base}-${randomBytes(3).toString('hex')}`;
 }
 
 async function requireOwner(req, res, next) {
@@ -202,6 +259,62 @@ app.post('/api/venues/:slug/requests', async (req, res, next) => {
   }
 });
 
+app.post('/api/auth/register', async (req, res, next) => {
+  try {
+    const validation = validateVenueRegistration(req.body);
+    if (validation.error) return res.status(400).json({ error: validation.error });
+    const { email, password, name, city, region, venueType, capacity, startingPrice, description } = validation.values;
+    const credentials = hashPassword(password);
+    let owner;
+
+    if (databaseConfigured) {
+      const connection = await pool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const slug = slugFor(name);
+        const [venueResult] = await connection.execute(
+          'INSERT INTO venues (slug, name, city, region, venue_type, capacity, starting_price, description, image_url, is_sample) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)',
+          [slug, name, city, region, venueType, capacity, startingPrice, description, 'https://images.unsplash.com/photo-1519167758481-83f550bb49b3?auto=format&fit=crop&w=1200&q=85'],
+        );
+        const [ownerResult] = await connection.execute(
+          'INSERT INTO venue_owners (venue_id, email, password_salt, password_hash) VALUES (?, ?, ?, ?)',
+          [venueResult.insertId, email, credentials.salt, credentials.hash],
+        );
+        await connection.commit();
+        owner = {
+          ownerId: ownerResult.insertId, email, venueId: venueResult.insertId, venueName: name, venueSlug: slug,
+          name, slug, city, region, venueType, capacity, startingPrice, description,
+        };
+      } catch (error) {
+        await connection.rollback();
+        if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'An account with that email already exists.' });
+        throw error;
+      } finally {
+        connection.release();
+      }
+    } else {
+      const demoEmail = (process.env.DEMO_OWNER_EMAIL || 'owner@gather.demo').toLowerCase();
+      if (email === demoEmail || demoOwners.has(email)) return res.status(409).json({ error: 'An account with that email already exists.' });
+      const id = Math.max(...demoVenues.map((venue) => Number(venue.id)), 0) + 1;
+      const slug = slugFor(name);
+      const venue = {
+        id, slug, name, city, region, venueType, capacity, startingPrice, description,
+        imageUrl: 'https://images.unsplash.com/photo-1519167758481-83f550bb49b3?auto=format&fit=crop&w=1200&q=85',
+        isSample: true,
+      };
+      demoVenues.push(venue);
+      demoAvailability.set(id, new Map());
+      owner = { ownerId: id, email, venueId: id, venueName: name, venueSlug: slug, venue };
+      demoOwners.set(email, { ownerId: id, email, venue, salt: credentials.salt, passwordHash: credentials.hash });
+    }
+
+    await createSession(res, owner.ownerId, owner.venue || owner, owner.email);
+    res.status(201).json({ owner: ownerPayload(owner), sampleData: !databaseConfigured });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.post('/api/auth/login', async (req, res, next) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
@@ -212,7 +325,9 @@ app.post('/api/auth/login', async (req, res, next) => {
     if (databaseConfigured) {
       const found = await rows(
         `SELECT o.id AS ownerId, o.email, o.password_salt AS salt, o.password_hash AS passwordHash,
-                v.id AS venueId, v.name AS venueName, v.slug AS venueSlug
+                v.id AS venueId, v.name AS venueName, v.slug AS venueSlug, v.name, v.city, v.region,
+                v.venue_type AS venueType, v.capacity, v.starting_price AS startingPrice,
+                v.description, v.image_url AS imageUrl
          FROM venue_owners o JOIN venues v ON v.id=o.venue_id WHERE o.email=? LIMIT 1`,
         [email],
       );
@@ -221,14 +336,22 @@ app.post('/api/auth/login', async (req, res, next) => {
         return res.status(401).json({ error: 'That email and password did not match.' });
       }
     } else {
-      const expectedEmail = (process.env.DEMO_OWNER_EMAIL || 'owner@gather.demo').toLowerCase();
-      const expectedPassword = process.env.DEMO_OWNER_PASSWORD || 'demo1234';
-      if (email !== expectedEmail || password !== expectedPassword) return res.status(401).json({ error: 'That email and password did not match.' });
-      owner = { ownerId: 1, email, venue: demoVenues[0], venueId: demoVenues[0].id, venueName: demoVenues[0].name, venueSlug: demoVenues[0].slug };
+      const registered = demoOwners.get(email);
+      if (registered) {
+        if (!safeCompare(scryptSync(password, registered.salt, 64).toString('hex'), registered.passwordHash)) {
+          return res.status(401).json({ error: 'That email and password did not match.' });
+        }
+        owner = { ...registered, venueId: registered.venue.id, venueName: registered.venue.name, venueSlug: registered.venue.slug };
+      } else {
+        const expectedEmail = (process.env.DEMO_OWNER_EMAIL || 'owner@gather.demo').toLowerCase();
+        const expectedPassword = process.env.DEMO_OWNER_PASSWORD || 'demo1234';
+        if (email !== expectedEmail || password !== expectedPassword) return res.status(401).json({ error: 'That email and password did not match.' });
+        owner = { ownerId: 1, email, venue: demoVenues[0], venueId: demoVenues[0].id, venueName: demoVenues[0].name, venueSlug: demoVenues[0].slug };
+      }
     }
 
-    await createSession(res, owner.ownerId, owner.venue || { venueId: owner.venueId, venueName: owner.venueName, venueSlug: owner.venueSlug, email: owner.email });
-    res.json({ owner: { email: owner.email, venueName: owner.venueName, venueSlug: owner.venueSlug } });
+    await createSession(res, owner.ownerId, owner.venue || { venueId: owner.venueId, venueName: owner.venueName, venueSlug: owner.venueSlug, email: owner.email }, owner.email);
+    res.json({ owner: ownerPayload(owner), sampleData: !databaseConfigured });
   } catch (error) {
     next(error);
   }
@@ -238,7 +361,7 @@ app.get('/api/auth/session', async (req, res, next) => {
   try {
     const owner = await getOwner(req);
     if (!owner) return res.json({ owner: null });
-    res.json({ owner: { email: owner.email || 'owner@gather.demo', venueName: owner.venueName || owner.venue?.name, venueSlug: owner.venueSlug || owner.venue?.slug } });
+    res.json({ owner: ownerPayload({ email: owner.email || 'owner@gather.demo', ...owner }) });
   } catch (error) {
     next(error);
   }
@@ -251,6 +374,37 @@ app.post('/api/auth/logout', async (req, res, next) => {
     if (token) demoSessions.delete(token);
     res.setHeader('Set-Cookie', 'gather_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
     res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put('/api/owner/profile', requireOwner, async (req, res, next) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    const city = String(req.body?.city || '').trim();
+    const region = String(req.body?.region || '').trim();
+    const venueType = String(req.body?.venueType || '').trim();
+    const capacity = Number(req.body?.capacity);
+    const startingPrice = Number(req.body?.startingPrice);
+    const description = String(req.body?.description || '').trim();
+    if (name.length < 3 || name.length > 180 || city.length < 2 || city.length > 120 || region.length < 2 || region.length > 120
+      || !venueType || venueType.length > 100 || !Number.isInteger(capacity) || capacity < 1 || capacity > 9999
+      || !Number.isInteger(startingPrice) || startingPrice < 1 || startingPrice > 2000000 || description.length < 20 || description.length > 2000) {
+      return res.status(400).json({ error: 'Check your venue details and description.' });
+    }
+    const venueId = Number(req.owner.venueId || req.owner.venue?.id || req.owner.id);
+    if (databaseConfigured) {
+      await rows('UPDATE venues SET name=?, city=?, region=?, venue_type=?, capacity=?, starting_price=?, description=? WHERE id=?',
+        [name, city, region, venueType, capacity, startingPrice, description, venueId]);
+      Object.assign(req.owner, { name, venueName: name, city, region, venueType, capacity, startingPrice, description });
+    } else {
+      const venue = req.owner.venue;
+      if (!venue || Number(venue.id) !== venueId) return res.status(404).json({ error: 'Venue profile not found.' });
+      Object.assign(venue, { name, city, region, venueType, capacity, startingPrice, description });
+      Object.assign(req.owner, { venueName: name, venueSlug: venue.slug });
+    }
+    res.json({ owner: ownerPayload(req.owner) });
   } catch (error) {
     next(error);
   }
